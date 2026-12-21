@@ -1,22 +1,126 @@
-"""Gửi tin sang điện thoại qua `zdesk notify` (Phần A, repo ai-petserve).
+"""Gửi tin cảnh báo qua hai kênh độc lập: `zdesk notify` và Discord webhook.
 
-Chưa có `zdesk notify` thì tin nằm trong hộp thư đi (notify_outbox.jsonl) và gửi lại lần chạy sau.
-Không để số tài khoản, mật khẩu, OTP trong tin.
+- Kênh `zdesk notify` (Phần A, repo ai-petserve): chưa có lệnh thì xếp vào `notify_outbox.jsonl`.
+- Kênh Discord webhook (HTTP POST JSON, chỉ dùng `urllib`): đọc URL bí mật từ biến môi trường
+  `ZSTOCK_DISCORD_WEBHOOK` hoặc file `discord.json` trong `data_dir()`. Không có URL thì tắt âm thầm.
+  Gửi lỗi thì xếp vào `discord_outbox.jsonl` để thử lại lượt sau.
+- Hai kênh tách biệt hoàn toàn: kênh này lỗi không chặn kênh kia.
+- Tuyệt đối không để số tài khoản, mật khẩu, OTP, thông tin cá nhân hoặc URL webhook trong tin/log.
 """
 from __future__ import annotations
 
+import argparse
 import json
+import logging
+import os
 import shutil
 import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from typing import Any
 
-from .config import outbox_path
+from .config import discord_config_path, discord_outbox_path, outbox_path
+
+log = logging.getLogger(__name__)
 
 NGUON = "z-stock"
+USER_AGENT = "ZStock/0.1 (personal-research; +https://github.com/trungtn87/zStock)"
+DISCLAIMER = "Tín hiệu theo quy tắc, không phải khuyến nghị đầu tư."
+
+DISCORD_MAX_LEN = 2000
+DISCORD_TIMEOUT = 10.0
+DISCORD_MAX_RETRIES = 2
+DISCORD_MAX_RETRY_AFTER = 60.0
 
 
 def cat(s: str, n: int) -> str:
     s = " ".join(s.split())
     return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def _an_bi_mat(text: str, url: str | None) -> str:
+    """Ẩn URL webhook (và token nếu có) khỏi chuỗi log/lỗi."""
+    if not text or not url:
+        return text
+    out = text.replace(url, "[DISCORD_WEBHOOK_REDACTED]")
+    parts = [p for p in url.split("/") if len(p) >= 20]
+    for p in parts:
+        out = out.replace(p, "[REDACTED]")
+    return out
+
+
+def _doc_discord_webhook() -> str | None:
+    """Đọc URL Discord webhook từ env `ZSTOCK_DISCORD_WEBHOOK` hoặc `discord.json` trong `data_dir()`."""
+    env_url = os.environ.get("ZSTOCK_DISCORD_WEBHOOK", "").strip()
+    if env_url:
+        return env_url
+    p = discord_config_path()
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            url = data.get("webhook_url", "")
+            if isinstance(url, str) and url.strip():
+                return url.strip()
+    except (OSError, ValueError, TypeError):
+        log.warning("Không đọc được file cấu hình Discord (discord.json).")
+    return None
+
+
+def _trung_hoa_mention(text: str) -> str:
+    """Tránh kích hoạt @everyone/@here ngoài ý muốn (bổ sung cho allowed_mentions)."""
+    return (
+        text.replace("@everyone", "@\u200beveryone")
+        .replace("@here", "@\u200bhere")
+    )
+
+
+def _dinh_dang_discord(tin: dict[str, Any]) -> str:
+    """Định dạng tin Discord: tiêu đề in đậm, nội dung, dòng miễn trừ; <= 2000 ký tự."""
+    tieu_de = _trung_hoa_mention(str(tin.get("tieu_de", "")).strip())
+    noi_dung = _trung_hoa_mention(str(tin.get("noi_dung", "")).strip())
+    if tin.get("gap"):
+        header = f"⚠️ **[CẢNH BÁO] {tieu_de}**"
+    else:
+        header = f"**{tieu_de}**"
+    footer = DISCLAIMER
+
+    overhead = len(header) + len(footer) + 2  # hai dấu xuống dòng
+    if overhead >= DISCORD_MAX_LEN:
+        full = f"{header}\n{footer}"
+        return full if len(full) <= DISCORD_MAX_LEN else full[: DISCORD_MAX_LEN - 1] + "…"
+
+    con_lai = DISCORD_MAX_LEN - overhead
+    if len(noi_dung) > con_lai:
+        noi_dung = noi_dung[: max(0, con_lai - 1)] + "…" if con_lai > 0 else ""
+
+    if noi_dung:
+        return f"{header}\n{noi_dung}\n{footer}"
+    return f"{header}\n{footer}"
+
+
+def _doc_retry_after(err: urllib.error.HTTPError) -> float:
+    """Đọc `retry_after` (giây) từ body JSON hoặc header `Retry-After` của HTTP 429."""
+    try:
+        raw = err.read()
+        if raw:
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+            if isinstance(data, dict) and "retry_after" in data:
+                val = float(data["retry_after"])
+                return max(0.0, min(val, DISCORD_MAX_RETRY_AFTER))
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        hdr = err.headers.get("Retry-After") if err.headers else None
+        if hdr:
+            val = float(hdr)
+            return max(0.0, min(val, DISCORD_MAX_RETRY_AFTER))
+    except (ValueError, TypeError):
+        pass
+    return 1.0
 
 
 def _goi(tin: dict) -> bool:
@@ -32,24 +136,156 @@ def _goi(tin: dict) -> bool:
         return False
 
 
-def gui(tieu_de: str, noi_dung: str, gap: bool = False) -> bool:
-    """True nếu đã gửi; False nếu xếp vào hộp thư đi."""
-    tin = {"tieu_de": cat(tieu_de, 60), "noi_dung": cat(noi_dung, 300), "gap": gap}
-    if _goi(tin):
-        return True
-    with outbox_path().open("a", encoding="utf-8") as f:
+def _ghi_outbox(path, tin: dict) -> None:
+    with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(tin, ensure_ascii=False) + "\n")
+
+
+def _gui_discord_mot(tin: dict[str, Any], url: str) -> bool:
+    """Gửi một tin tới Discord webhook. Xử lý 429 tối đa 2 lần thử lại, timeout 10s."""
+    payload = {
+        "content": _dinh_dang_discord(tin),
+        "allowed_mentions": {"parse": []},
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": USER_AGENT,
+    }
+
+    for lan in range(DISCORD_MAX_RETRIES + 1):
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=DISCORD_TIMEOUT) as resp:
+                status = getattr(resp, "status", 200)
+                if 200 <= status < 300:
+                    return True
+                log.warning("Discord webhook trả về mã HTTP %s.", status)
+                return False
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and lan < DISCORD_MAX_RETRIES:
+                delay = _doc_retry_after(e)
+                time.sleep(delay)
+                continue
+            log.warning("Lỗi HTTP %s khi gửi Discord webhook.", e.code)
+            return False
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            log.warning("Lỗi mạng khi gửi Discord webhook: %s", _an_bi_mat(str(e), url))
+            return False
+        except Exception as e:
+            log.warning("Lỗi không xác định khi gửi Discord webhook: %s", _an_bi_mat(type(e).__name__, url))
+            return False
     return False
 
 
-def gui_lai() -> int:
+def gui(tieu_de: str, noi_dung: str, gap: bool = False) -> dict[str, bool | None]:
+    """Gửi cảnh báo qua hai kênh độc lập: `zdesk notify` và Discord webhook.
+
+    Trả về:
+        `{"zdesk": True|False, "discord": True|False|None}`
+        - `zdesk`: True nếu đã gửi; False nếu xếp vào `notify_outbox.jsonl`.
+        - `discord`: True nếu đã gửi; False nếu lỗi và xếp vào `discord_outbox.jsonl`;
+          None nếu chưa cấu hình webhook (tắt âm thầm).
+    """
+    tin_zdesk = {"tieu_de": cat(tieu_de, 60), "noi_dung": cat(noi_dung, 300), "gap": bool(gap)}
+    zdesk_ok = False
+    try:
+        zdesk_ok = _goi(tin_zdesk)
+    except Exception:
+        log.warning("Lỗi không xác định khi gọi zdesk notify.")
+        zdesk_ok = False
+    if not zdesk_ok:
+        try:
+            _ghi_outbox(outbox_path(), tin_zdesk)
+        except OSError:
+            log.warning("Không ghi được vào notify_outbox.jsonl.")
+
+    discord_ok: bool | None = None
+    try:
+        url = _doc_discord_webhook()
+        if url:
+            tin_discord = {"tieu_de": str(tieu_de).strip(), "noi_dung": str(noi_dung).strip(), "gap": bool(gap)}
+            if _gui_discord_mot(tin_discord, url):
+                discord_ok = True
+            else:
+                discord_ok = False
+                _ghi_outbox(discord_outbox_path(), tin_discord)
+    except Exception as e:
+        log.warning("Lỗi kênh Discord: %s", type(e).__name__)
+        discord_ok = False
+
+    return {"zdesk": zdesk_ok, "discord": discord_ok}
+
+
+def _gui_lai_zdesk() -> int:
     p = outbox_path()
     if not p.exists():
         return 0
     tin_ds = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
     con_lai = [t for t in tin_ds if not _goi(t)]
     if con_lai:
-        p.write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in con_lai), encoding="utf-8")
+        tmp = p.with_suffix(".jsonl.tmp")
+        tmp.write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in con_lai), encoding="utf-8")
+        tmp.replace(p)
     else:
         p.unlink()
     return len(tin_ds) - len(con_lai)
+
+
+def _gui_lai_discord() -> int:
+    p = discord_outbox_path()
+    if not p.exists():
+        return 0
+    url = _doc_discord_webhook()
+    if not url:
+        return 0
+    tin_ds = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    con_lai = [t for t in tin_ds if not _gui_discord_mot(t, url)]
+    if con_lai:
+        tmp = p.with_suffix(".jsonl.tmp")
+        tmp.write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in con_lai), encoding="utf-8")
+        tmp.replace(p)
+    else:
+        p.unlink()
+    return len(tin_ds) - len(con_lai)
+
+
+def gui_lai() -> int:
+    """Thử gửi lại tin tồn trong cả hai outbox (độc lập nhau). Trả về tổng số tin đã gửi."""
+    tong = 0
+    try:
+        tong += _gui_lai_zdesk()
+    except Exception:
+        log.warning("Lỗi khi gửi lại outbox zdesk.")
+    try:
+        tong += _gui_lai_discord()
+    except Exception:
+        log.warning("Lỗi khi gửi lại outbox Discord.")
+    return tong
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Gửi cảnh báo Z Stock (Z Desk + Discord)")
+    ap.add_argument("--thu-discord", action="store_true", help="gửi một tin kiểm tra tới Discord webhook")
+    args = ap.parse_args(argv)
+    if args.thu_discord:
+        url = _doc_discord_webhook()
+        if not url:
+            print("Chưa cấu hình Discord webhook (đặt ZSTOCK_DISCORD_WEBHOOK hoặc tạo discord.json trong data_dir).")
+            return 1
+        tin = {
+            "tieu_de": "Kiểm tra kết nối Discord",
+            "noi_dung": "Tin nhắn kiểm tra từ Z Stock.",
+            "gap": False,
+        }
+        if _gui_discord_mot(tin, url):
+            print("Đã gửi tin kiểm tra Discord thành công.")
+            return 0
+        print("Gửi tin kiểm tra Discord thất bại (xem log cảnh báo, không in URL).")
+        return 1
+    ap.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
