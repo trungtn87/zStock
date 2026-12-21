@@ -1,0 +1,15 @@
+{
+  "servers": {
+    "z-stock-thi-truong": {
+      "command": "D:\\z Stock\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "zstock.thi_truong"],
+      "env": { "ZSTOCK_PROVIDER": "fake" }
+    },
+    "z-stock-danh-muc": {
+      "command": "D:\\z Stock\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "zstock.danh_muc"],
+      "allowWriteTools": ["ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao"],
+      "private": true
+    }
+  }
+}
