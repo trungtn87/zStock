@@ -21,17 +21,21 @@ def _ngay(s: str | None, mac_dinh: date) -> date:
 
 
 def gia_hien_tai(ma: str) -> dict:
-    """Giá đóng cửa phiên gần nhất của mã cổ phiếu (VND)."""
+    """Giá hiện tại / khớp lệnh gần nhất của mã cổ phiếu (VND)."""
+    ma_chuan = chuan_hoa_ma(ma)
+    prov = get_provider()
+    if hasattr(prov, "gia_hien_tai"):
+        return prov.gia_hien_tai(ma_chuan)
     hom_nay = date.today()
-    bars = _lich_su(ma, hom_nay - timedelta(days=10), hom_nay)
+    bars = _lich_su(ma_chuan, hom_nay - timedelta(days=10), hom_nay)
     if len(bars) < 1:
-        raise ValueError(f"Không có giá cho {ma}")
+        raise ValueError(f"Không có giá cho {ma_chuan}")
     b = bars[-1]
     truoc = bars[-2]["dong"] if len(bars) > 1 else None
     return {
-        "ma": chuan_hoa_ma(ma), "ngay": b["ngay"], "gia": b["dong"],
+        "ma": ma_chuan, "ngay": b["ngay"], "gia": b["dong"],
         "thay_doi_pct": None if truoc is None else round((b["dong"] / truoc - 1) * 100, 2),
-        "khoi_luong": b["khoi_luong"], "nguon": get_provider().nguon,
+        "khoi_luong": b["khoi_luong"], "nguon": prov.nguon,
     }
 
 

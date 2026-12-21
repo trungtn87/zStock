@@ -16,7 +16,10 @@ def trong_gio(now: datetime) -> bool:
 
 
 def _gia(ma: str, now: datetime) -> float | None:
-    bars = get_provider().lich_su(ma, now.date() - timedelta(days=10), now.date())
+    prov = get_provider()
+    if hasattr(prov, "gia_hien_tai"):
+        return prov.gia_hien_tai(ma)["gia"]
+    bars = prov.lich_su(ma, now.date() - timedelta(days=10), now.date())
     return bars[-1]["dong"] if bars else None
 
 
