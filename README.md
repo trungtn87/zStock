@@ -13,7 +13,25 @@ MCP chứng khoán chạy trên PC cho Z Desk. Phần B của phiếu "MCP trên
 Khai vào `servers` của `zdesk.config.json`: xem `zdesk.servers.example.json`.
 
 ## Dữ liệu
-Giai đoạn 1 dùng **dữ liệu giả** (`ZSTOCK_PROVIDER=fake`, mặc định), vì vnstock đang bị PyPI cách ly (21/12/2026). Mọi kết quả có trường `nguon` ghi rõ giả hay thật; rổ "VN100" tạm là 30 mã. Khi PyPI gỡ cách ly: nối `VnstockProvider` trong `data.py`.
+Giai đoạn 1 dùng **dữ liệu giả** (`ZSTOCK_PROVIDER=fake`, mặc định), vì `vnstock` đang bị PyPI gỡ/cách ly (kiểm tra ngày 21/12/2026: `https://pypi.org/pypi/vnstock/json` trả 404). Mọi kết quả có trường `nguon` ghi rõ giả hay thật; rổ "VN100" tạm là 30 mã khi chạy `fake`.
+
+`VnstockProvider` trong [src/zstock/data.py](src/zstock/data.py) đã được chuẩn bị sẵn theo API mới của `vnstock` (`Market`, `Fundamental`, `Reference`) và có kiểm thử bằng dữ liệu ghi sẵn ở `tests/test_vnstock_provider.py`.
+
+### Cách chuyển sang `vnstock` khi PyPI mở lại gói
+1. Cài thêm gói tùy chọn:
+   ```bash
+   .venv\Scripts\pip install -e ".[vnstock]"
+   ```
+2. Đặt biến môi trường trong `zdesk.config.json` (mục `z-stock-thi-truong.env`) hoặc trong PowerShell trước khi chạy bộ theo dõi:
+   ```json
+   "env": {
+     "ZSTOCK_PROVIDER": "vnstock",
+     "ZSTOCK_VNSTOCK_SOURCE": "ssi"
+   }
+   ```
+   (Mặc định `ZSTOCK_VNSTOCK_SOURCE` là `ssi`; có thể đổi theo nguồn `vnstock` hỗ trợ.)
+3. Chạy lại `.venv\Scripts\python -m pytest` và `zdesk check` để xác nhận kết quả có `"nguon": "vnstock"`. Nếu phiên bản mới trên PyPI đổi tên cột, chỉ cần chỉnh danh sách khóa cột trong `_chuyen_...` / `chi_so_tai_chinh` của `VnstockProvider`.
+
 SQLite nằm ở `%LOCALAPPDATA%\z-stock\zstock.db` (đổi bằng `ZSTOCK_DB`). Giá vốn là bình quân gia quyền, chưa tính phí và thuế.
 
 ## Báo giá chạm ngưỡng
