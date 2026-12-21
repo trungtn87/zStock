@@ -111,13 +111,14 @@ def _thanh_records(df) -> list[dict]:
 
 
 class VnstockProvider:
-    """Adapter cho thư viện `vnstock` (API mới: Market, Fundamental, Reference).
+    """Adapter dự phòng cho thư viện `vnstock` — **CHƯA KIỂM CHỨNG**.
 
-    Lưu ý: tính đến 21/12/2026 gói `vnstock` chưa có lại trên PyPI (HTTP 404).
-    Mặc định vẫn là `ZSTOCK_PROVIDER=fake`.
+    Lưu ý: tính đến 21/12/2026 gói `vnstock` đã bị gỡ khỏi PyPI (HTTP 404).
+    Khuyến nghị dùng `ZSTOCK_PROVIDER=ssi` (dữ liệu thật SSI iBoard + Vietcap IQ)
+    hoặc giữ mặc định `ZSTOCK_PROVIDER=fake` khi thử nghiệm offline.
     """
 
-    nguon = "vnstock"
+    nguon = "vnstock (chua kiem chung)"
 
     def __init__(self, source: str | None = None):
         try:
@@ -240,9 +241,12 @@ def get_provider() -> Provider:
     ten = os.environ.get("ZSTOCK_PROVIDER", "fake").lower()
     if ten == "fake":
         return FakeProvider()
+    if ten == "ssi":
+        from .data_ssi import SsiProvider
+        return SsiProvider()
     if ten == "vnstock":
         return VnstockProvider()
-    raise ValueError(f"ZSTOCK_PROVIDER không hợp lệ: {ten}")
+    raise ValueError(f"ZSTOCK_PROVIDER không hợp lệ: {ten}. Hỗ trợ: fake, ssi, vnstock.")
 
 
 def chuan_hoa_ma(ma: str) -> str:

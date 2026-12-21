@@ -116,7 +116,7 @@ def test_vnstock_provider_lich_su_chi_so_va_danh_sach(monkeypatch):
     data.get_provider.cache_clear()
 
     prov = data.get_provider()
-    assert prov.nguon == "vnstock"
+    assert prov.nguon == "vnstock (chua kiem chung)"
 
     bars = prov.lich_su("fpt", date(2026, 12, 15), date(2026, 12, 21))
     assert [b["ngay"] for b in bars] == ["2026-12-18", "2026-12-21"]
@@ -147,13 +147,13 @@ def test_thi_truong_dung_vnstock_provider(monkeypatch):
     data.get_provider.cache_clear()
 
     gia = thi_truong.gia_hien_tai("FPT")
-    assert gia["nguon"] == "vnstock"
+    assert gia["nguon"] == "vnstock (chua kiem chung)"
     assert gia["ma"] == "FPT"
     assert gia["gia"] == 124_000.0
     assert gia["thay_doi_pct"] == pytest.approx(round((124_000 / 122_500 - 1) * 100, 2))
 
     loc = thi_truong.loc_vn100({"pe_max": 20, "roe_min": 15})
-    assert loc["nguon"] == "vnstock"
+    assert loc["nguon"] == "vnstock (chua kiem chung)"
     assert loc["so_ma"] == 3
 
 

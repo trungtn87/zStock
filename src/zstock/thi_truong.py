@@ -12,8 +12,17 @@ from .data import chuan_hoa_ma, get_provider
 DOC = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
 
+def _lich_su_kem_nguon(ma: str, tu: date, den: date) -> tuple[list[dict], str]:
+    prov = get_provider()
+    ma_chuan = chuan_hoa_ma(ma)
+    if hasattr(prov, "lich_su_kem_nguon"):
+        return prov.lich_su_kem_nguon(ma_chuan, tu, den)
+    return prov.lich_su(ma_chuan, tu, den), prov.nguon
+
+
 def _lich_su(ma: str, tu: date, den: date) -> list[dict]:
-    return get_provider().lich_su(chuan_hoa_ma(ma), tu, den)
+    bars, _ = _lich_su_kem_nguon(ma, tu, den)
+    return bars
 
 
 def _ngay(s: str | None, mac_dinh: date) -> date:
@@ -21,17 +30,21 @@ def _ngay(s: str | None, mac_dinh: date) -> date:
 
 
 def gia_hien_tai(ma: str) -> dict:
-    """Giá đóng cửa phiên gần nhất của mã cổ phiếu (VND)."""
+    """Giá hiện tại / khớp lệnh gần nhất của mã cổ phiếu (VND)."""
+    ma_chuan = chuan_hoa_ma(ma)
+    prov = get_provider()
+    if hasattr(prov, "gia_hien_tai"):
+        return prov.gia_hien_tai(ma_chuan)
     hom_nay = date.today()
-    bars = _lich_su(ma, hom_nay - timedelta(days=10), hom_nay)
+    bars = _lich_su(ma_chuan, hom_nay - timedelta(days=10), hom_nay)
     if len(bars) < 1:
-        raise ValueError(f"Không có giá cho {ma}")
+        raise ValueError(f"Không có giá cho {ma_chuan}")
     b = bars[-1]
     truoc = bars[-2]["dong"] if len(bars) > 1 else None
     return {
-        "ma": chuan_hoa_ma(ma), "ngay": b["ngay"], "gia": b["dong"],
+        "ma": ma_chuan, "ngay": b["ngay"], "gia": b["dong"],
         "thay_doi_pct": None if truoc is None else round((b["dong"] / truoc - 1) * 100, 2),
-        "khoi_luong": b["khoi_luong"], "nguon": get_provider().nguon,
+        "khoi_luong": b["khoi_luong"], "nguon": prov.nguon,
     }
 
 
@@ -41,15 +54,15 @@ def lich_su_gia(ma: str, tu: str | None = None, den: str | None = None) -> dict:
     d_tu = _ngay(tu, d_den - timedelta(days=30))
     if d_tu > d_den:
         raise ValueError("`tu` phải trước `den`")
-    bars = _lich_su(ma, d_tu, d_den)[-400:]
-    return {"ma": chuan_hoa_ma(ma), "phien": bars, "nguon": get_provider().nguon}
+    bars, nguon = _lich_su_kem_nguon(ma, d_tu, d_den)
+    return {"ma": chuan_hoa_ma(ma), "phien": bars[-400:], "nguon": nguon}
 
 
 def chi_bao(ma: str) -> dict:
     """RSI14, MACD(12,26,9), MA20/50/200, ATR14 tính từ khoảng 1 năm giá."""
     hom_nay = date.today()
-    bars = _lich_su(ma, hom_nay - timedelta(days=420), hom_nay)
-    return {"ma": chuan_hoa_ma(ma), **indicators.tat_ca(bars), "nguon": get_provider().nguon}
+    bars, nguon = _lich_su_kem_nguon(ma, hom_nay - timedelta(days=420), hom_nay)
+    return {"ma": chuan_hoa_ma(ma), **indicators.tat_ca(bars), "nguon": nguon}
 
 
 def chi_so_tai_chinh(ma: str) -> dict:

@@ -12,33 +12,46 @@ MCP chứng khoán chạy trên PC cho Z Desk. Phần B của phiếu "MCP trên
 
 Khai vào `servers` của `zdesk.config.json`: xem `zdesk.servers.example.json`.
 
-## Dữ liệu
-Giai đoạn 1 dùng **dữ liệu giả** (`ZSTOCK_PROVIDER=fake`, mặc định), vì `vnstock` đang bị PyPI gỡ/cách ly (kiểm tra ngày 21/12/2026: `https://pypi.org/pypi/vnstock/json` trả 404). Mọi kết quả có trường `nguon` ghi rõ giả hay thật; rổ "VN100" tạm là 30 mã khi chạy `fake`.
+## Nguồn dữ liệu (`ZSTOCK_PROVIDER`)
+- **Mặc định vẫn là `fake`** (`ZSTOCK_PROVIDER=fake`) để chạy thử offline an toàn; mọi kết quả đều có trường `nguon` ghi rõ giả hay thật.
+- **Nguồn thật đã chọn: `ZSTOCK_PROVIDER=ssi`** (`SsiProvider` trong [src/zstock/data_ssi.py](src/zstock/data_ssi.py)):
+  - **Nguồn chính — SSI iBoard** (`iboard-query.ssi.com.vn`, `iboard-api.ssi.com.vn`): giá hiện tại, lịch sử OHLCV (nghìn đồng → nhân `1000` về **VND**), rổ VN100 (100 mã).
+  - **Nguồn dự phòng giá & lịch sử — VNDirect `dchart-api`** (`dchart-api.vndirect.com.vn/dchart/history`): khi SSI lỗi đủ **3 lần** (1 lần đầu + 2 lần thử lại), tự chuyển sang VNDirect (cũng thử tối đa 3 lần, chuẩn hóa nghìn đồng → VND). Kết quả ghi rõ `"nguon": "vndirect (du phong)"`. Nếu cả hai nguồn đều lỗi → ném `ProviderError` tiếng Việt nêu rõ cả hai nguồn, **không** âm thầm quay về dữ liệu giả.
+  - **Chỉ số tài chính (`pe`, `pb`, `roe_pct`, `roa_pct`, `von_hoa`, `ky_bao_cao`):** Vietcap IQ (`iq.vietcap.com.vn/api/iq-insight-service/v1/company/{MA}/statistics-financial`). Chưa có dự phòng; `roe`/`roa` nhân `100` về `%`.
+  - **Trường chưa có:** `tang_truong_doanh_thu_pct` và `tang_truong_loi_nhuan_pct` trả `None` kèm `ghi_chu` (`"nguồn chưa có..."`), không bịa số.
+  - **Không cần đăng nhập, không cần khoá API, chỉ dùng thư viện chuẩn (`urllib`).**
+- **Điều kiện sử dụng & bảo vệ hệ thống nguồn:**
+  - Chỉ dùng cho mục đích **cá nhân**, không tái phân phối dữ liệu.
+  - `User-Agent` trung thực: `ZStock/0.1 (personal-research; +https://github.com/trungtn87/zStock)` (không giả trình duyệt).
+  - Cache trên đĩa trong `%LOCALAPPDATA%\z-stock\cache\` (hoặc `$ZSTOCK_HOME/cache/`): giá hiện tại tối đa **60 giây**, lịch sử OHLCV & VN100 **1 ngày**, chỉ số tài chính **7 ngày**.
+  - Giữa hai lần gọi **Vietcap IQ** cách nhau tối thiểu **10 giây**.
+  - Timeout 10s, retry tối đa 2 lần. **Nếu API lỗi/chặn/đổi cấu trúc → ném lỗi rõ ràng bằng tiếng Việt, tuyệt đối KHÔNG âm thầm quay về dữ liệu giả.**
+- **Rủi ro cần lưu ý:** đây là các **API nội bộ công khai** của giao diện web SSI iBoard và Vietcap IQ, **không có cam kết SLA** và **có thể đổi cấu trúc hoặc chặn bất cứ lúc nào**. Chưa kiểm chứng trong giờ giao dịch thực (9:00–15:00) và với cổ phiếu sàn HNX/UPCOM.
+- **`VnstockProvider` (chưa kiểm chứng):** gói `vnstock` hiện bị gỡ khỏi PyPI (HTTP 404, 21/12/2026) và chuyển sang kho riêng `vnstocks.com/api/packages`. Không đặt làm mặc định ngầm; chỉ giữ mã dự phòng có đánh dấu `vnstock (chua kiem chung)`.
 
-`VnstockProvider` trong [src/zstock/data.py](src/zstock/data.py) đã được chuẩn bị sẵn theo API mới của `vnstock` (`Market`, `Fundamental`, `Reference`) và có kiểm thử bằng dữ liệu ghi sẵn ở `tests/test_vnstock_provider.py`.
-
-### Cách chuyển sang `vnstock` khi PyPI mở lại gói
-1. Cài thêm gói tùy chọn:
-   ```bash
-   .venv\Scripts\pip install -e ".[vnstock]"
-   ```
-2. Đặt biến môi trường trong `zdesk.config.json` (mục `z-stock-thi-truong.env`) hoặc trong PowerShell trước khi chạy bộ theo dõi:
-   ```json
-   "env": {
-     "ZSTOCK_PROVIDER": "vnstock",
-     "ZSTOCK_VNSTOCK_SOURCE": "ssi"
-   }
-   ```
-   (Mặc định `ZSTOCK_VNSTOCK_SOURCE` là `ssi`; có thể đổi theo nguồn `vnstock` hỗ trợ.)
-3. Chạy lại `.venv\Scripts\python -m pytest` và `zdesk check` để xác nhận kết quả có `"nguon": "vnstock"`. Nếu phiên bản mới trên PyPI đổi tên cột, chỉ cần chỉnh danh sách khóa cột trong `_chuyen_...` / `chi_so_tai_chinh` của `VnstockProvider`.
+### Cách bật dữ liệu thật (`ssi`)
+Đặt biến môi trường trong `zdesk.config.json` (mục `z-stock-thi-truong.env`) hoặc trong PowerShell trước khi chạy bộ theo dõi:
+```json
+"env": {
+  "ZSTOCK_PROVIDER": "ssi"
+}
+```
 
 SQLite nằm ở `%LOCALAPPDATA%\z-stock\zstock.db` (đổi bằng `ZSTOCK_DB`). Giá vốn là bình quân gia quyền, chưa tính phí và thuế.
 
-## Báo giá chạm ngưỡng
-`python -m zstock.theo_doi` (không dùng AI) so giá với cảnh báo, chạm thì gọi `zdesk notify --nguon z-stock`. Báo một lần mỗi lần chạm, lên đạn lại khi giá quay về. `scripts/cai_task_scheduler.ps1` cài Task Scheduler (5 phút một lần, 9:00–15:00, thứ Hai–thứ Sáu); bạn chạy tay.
+## Báo giá chạm ngưỡng & cảnh báo mất dữ liệu
+`python -m zstock.theo_doi` (không dùng AI) so giá với cảnh báo, chạm thì gọi `zdesk notify --nguon z-stock`. Báo một lần mỗi lần chạm, lên đạn lại khi giá quay về.
+- Lỗi một mã không làm sập cả lượt; các mã khác vẫn được kiểm tra.
+- Khi cả SSI và VNDirect đều lỗi liên tiếp **3 lượt** (~15 phút trong giờ giao dịch 9:00–15:00): gửi **một** thông báo `--gap` (`"Z Stock mất nguồn giá"`), không báo lặp mỗi lượt.
+- Khi nguồn giá hoạt động trở lại: gửi **một** thông báo phục hồi (`"Z Stock đã lấy lại được giá"`). Trạng thái lưu bền ở `theo_doi_state.json` trong `data_dir()`. Ngoài giờ giao dịch không đếm lỗi, không báo.
+`scripts/cai_task_scheduler.ps1` cài Task Scheduler (5 phút một lần, 9:00–15:00, thứ Hai–thứ Sáu); bạn chạy tay.
 **Phụ thuộc Phần A:** `zdesk notify` thuộc repo ai-petserve, chưa có. Đến lúc đó tin xếp vào `notify_outbox.jsonl` và tự gửi lại ở lần chạy sau khi lệnh có mặt. Giới hạn 6 tin/giờ, gộp tin trùng và giờ yên lặng do Z Desk xử lý.
 
 ## Chạy thử
 ```bash
 python -m venv .venv && .venv/Scripts/pip install -e ".[dev]" && .venv/Scripts/python -m pytest
+```
+Chạy kèm kiểm thử live (gọi thật SSI iBoard + Vietcap IQ):
+```powershell
+$env:ZSTOCK_LIVE = "1"; .venv\Scripts\python -m pytest
 ```
