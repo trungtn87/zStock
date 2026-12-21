@@ -12,13 +12,14 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import date, datetime, time as dt_time, timezone
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from .config import data_dir
 
 NGUON_SSI = "ssi-iboard+vietcap-iq"
+NGUON_VNDIRECT_DU_PHONG = "vndirect (du phong)"
 USER_AGENT = "ZStock/0.1 (personal-research; +https://github.com/trungtn87/zStock)"
 
 DEFAULT_TIMEOUT = 10.0
@@ -34,6 +35,10 @@ URL_SSI_STOCK = "https://iboard-query.ssi.com.vn/stock/{ma}"
 URL_SSI_HISTORY = (
     "https://iboard-api.ssi.com.vn/statistics/charts/history"
     "?resolution=1D&symbol={ma}&from={tu_ts}&to={den_ts}"
+)
+URL_VNDIRECT_HISTORY = (
+    "https://dchart-api.vndirect.com.vn/dchart/history"
+    "?resolution=D&symbol={ma}&from={tu_ts}&to={den_ts}"
 )
 URL_VIETCAP_FIN = (
     "https://iq.vietcap.com.vn/api/iq-insight-service/v1/company/{ma}/statistics-financial"
@@ -121,6 +126,77 @@ def phan_tich_lich_su_ssi(
         })
     out.sort(key=lambda b: b["ngay"])
     return out
+
+
+def phan_tich_lich_su_vndirect(
+    payload: dict[str, Any],
+    tu: date | None = None,
+    den: date | None = None,
+) -> list[dict]:
+    """Chuyển phản hồi VNDirect `dchart/history` sang danh sách nến chuẩn (giá tính bằng VND).
+
+    VNDirect trả giá theo đơn vị **nghìn đồng** nên nhân 1000 giống SSI.
+    """
+    if not isinstance(payload, dict):
+        raise ProviderError("Cấu trúc lịch sử VNDirect không hợp lệ.")
+    status = payload.get("s")
+    if status == "no_data":
+        return []
+    if status != "ok":
+        raise ProviderError(f"Cấu trúc lịch sử VNDirect đã thay đổi hoặc báo lỗi (s={status!r}).")
+    ts_list = payload.get("t")
+    if not isinstance(ts_list, list):
+        raise ProviderError("Cấu trúc lịch sử VNDirect thiếu trường 't'.")
+    o_list = payload.get("o") or []
+    h_list = payload.get("h") or []
+    l_list = payload.get("l") or []
+    c_list = payload.get("c") or []
+    v_list = payload.get("v") or []
+    n = len(ts_list)
+    if not (len(o_list) == len(h_list) == len(l_list) == len(c_list) == len(v_list) == n):
+        raise ProviderError("Cấu trúc lịch sử VNDirect không nhất quán độ dài mảng OHLCV.")
+
+    out: list[dict] = []
+    for i in range(n):
+        ngay = _chuyen_ngay_ts(ts_list[i])
+        if tu is not None and ngay < tu.isoformat():
+            continue
+        if den is not None and ngay > den.isoformat():
+            continue
+        dong_raw = _so(c_list[i])
+        if dong_raw is None:
+            continue
+        mo_raw = _so(o_list[i])
+        cao_raw = _so(h_list[i])
+        thap_raw = _so(l_list[i])
+        kl_raw = _so(v_list[i])
+        out.append({
+            "ngay": ngay,
+            "mo": round((mo_raw if mo_raw is not None else dong_raw) * 1000, 2),
+            "cao": round((cao_raw if cao_raw is not None else dong_raw) * 1000, 2),
+            "thap": round((thap_raw if thap_raw is not None else dong_raw) * 1000, 2),
+            "dong": round(dong_raw * 1000, 2),
+            "khoi_luong": int(kl_raw) if kl_raw is not None else 0,
+        })
+    out.sort(key=lambda b: b["ngay"])
+    return out
+
+
+def phan_tich_gia_tu_nen(bars: list[dict], ma: str, nguon: str) -> dict:
+    """Dựng giá hiện tại từ nến ngày mới nhất (dùng cho nguồn dự phòng VNDirect)."""
+    if not bars:
+        raise ProviderError(f"Nguồn {nguon} không có nến giá gần nhất cho mã {ma}.")
+    cuoi = bars[-1]
+    truoc = bars[-2]["dong"] if len(bars) > 1 else None
+    thay_doi = None if not truoc else round((cuoi["dong"] / truoc - 1) * 100, 2)
+    return {
+        "ma": ma.upper(),
+        "ngay": cuoi["ngay"],
+        "gia": cuoi["dong"],
+        "thay_doi_pct": thay_doi,
+        "khoi_luong": cuoi["khoi_luong"],
+        "nguon": nguon,
+    }
 
 
 def _dinh_dang_ngay_ssi(raw: Any) -> str:
@@ -319,7 +395,7 @@ class SsiProvider:
     def _goi_json(self, ten_nguon: str, url: str) -> dict[str, Any]:
         headers = {
             "User-Agent": USER_AGENT,
-            "Accept": "application/json",
+            "Accept": "application/json, text/plain, */*",
         }
         loi_cuoi: Exception | None = None
         for lan in range(self._max_retries + 1):
@@ -347,31 +423,68 @@ class SsiProvider:
             "Không dùng dữ liệu giả thay thế."
         ) from loi_cuoi
 
-    # --- Giao diện Provider ---
+    # --- Giao diện Provider (SSI chính → VNDirect dự phòng cho giá & lịch sử) ---
+    def _lich_su_vndirect(self, ma_chuan: str, tu: date, den: date) -> list[dict]:
+        tu_ts = int(datetime.combine(tu, dt_time.min, tzinfo=timezone.utc).timestamp())
+        den_ts = int(datetime.combine(den, dt_time.max, tzinfo=timezone.utc).timestamp())
+        url = URL_VNDIRECT_HISTORY.format(ma=ma_chuan, tu_ts=tu_ts, den_ts=den_ts)
+        payload = self._goi_json("VNDirect dchart", url)
+        return phan_tich_lich_su_vndirect(payload, tu=tu, den=den)
+
     def gia_hien_tai(self, ma: str) -> dict:
         ma_chuan = ma.strip().upper()
         key = f"ssi_snap_{ma_chuan}"
         cached = self._doc_cache(key, TTL_GIA_HIEN_TAI)
         if cached is not None:
             return dict(cached)
-        payload = self._goi_json("SSI iBoard", URL_SSI_STOCK.format(ma=ma_chuan))
-        result = phan_tich_gia_hien_tai_ssi(payload, ma_chuan)
-        self._ghi_cache(key, result)
-        return dict(result)
+        try:
+            payload = self._goi_json("SSI iBoard", URL_SSI_STOCK.format(ma=ma_chuan))
+            result = phan_tich_gia_hien_tai_ssi(payload, ma_chuan)
+            self._ghi_cache(key, result)
+            return dict(result)
+        except ProviderError as loi_ssi:
+            # Chuyển sang nguồn dự phòng VNDirect (lấy từ nến ngày mới nhất)
+            den = date.today()
+            tu = den - timedelta(days=14)
+            try:
+                bars = self._lich_su_vndirect(ma_chuan, tu, den)
+                return phan_tich_gia_tu_nen(bars, ma_chuan, NGUON_VNDIRECT_DU_PHONG)
+            except ProviderError as loi_vnd:
+                raise ProviderError(
+                    f"Cả hai nguồn giá đều lỗi cho {ma_chuan} — "
+                    f"SSI: {loi_ssi} | VNDirect: {loi_vnd}. "
+                    "Không dùng dữ liệu giả thay thế."
+                ) from loi_vnd
 
-    def lich_su(self, ma: str, tu: date, den: date) -> list[dict]:
+    def lich_su_kem_nguon(self, ma: str, tu: date, den: date) -> tuple[list[dict], str]:
         ma_chuan = ma.strip().upper()
         key = f"ssi_hist_{ma_chuan}_{tu.isoformat()}_{den.isoformat()}"
         cached = self._doc_cache(key, TTL_LICH_SU)
         if cached is not None:
-            return [dict(b) for b in cached]
+            return [dict(b) for b in cached], NGUON_SSI
         tu_ts = int(datetime.combine(tu, dt_time.min, tzinfo=timezone.utc).timestamp())
         den_ts = int(datetime.combine(den, dt_time.max, tzinfo=timezone.utc).timestamp())
         url = URL_SSI_HISTORY.format(ma=ma_chuan, tu_ts=tu_ts, den_ts=den_ts)
-        payload = self._goi_json("SSI iBoard", url)
-        bars = phan_tich_lich_su_ssi(payload, tu=tu, den=den)
-        self._ghi_cache(key, bars)
-        return [dict(b) for b in bars]
+        try:
+            payload = self._goi_json("SSI iBoard", url)
+            bars = phan_tich_lich_su_ssi(payload, tu=tu, den=den)
+            self._ghi_cache(key, bars)
+            return [dict(b) for b in bars], NGUON_SSI
+        except ProviderError as loi_ssi:
+            # Không ghi đè cache SSI khi dùng dự phòng để tự quay lại SSI khi phục hồi
+            try:
+                bars = self._lich_su_vndirect(ma_chuan, tu, den)
+                return [dict(b) for b in bars], NGUON_VNDIRECT_DU_PHONG
+            except ProviderError as loi_vnd:
+                raise ProviderError(
+                    f"Cả hai nguồn lịch sử đều lỗi cho {ma_chuan} — "
+                    f"SSI: {loi_ssi} | VNDirect: {loi_vnd}. "
+                    "Không dùng dữ liệu giả thay thế."
+                ) from loi_vnd
+
+    def lich_su(self, ma: str, tu: date, den: date) -> list[dict]:
+        bars, _ = self.lich_su_kem_nguon(ma, tu, den)
+        return bars
 
     def chi_so_tai_chinh(self, ma: str) -> dict:
         ma_chuan = ma.strip().upper()

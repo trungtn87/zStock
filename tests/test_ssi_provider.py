@@ -12,6 +12,7 @@ import pytest
 from zstock import data, thi_truong
 from zstock.data_ssi import (
     NGUON_SSI,
+    NGUON_VNDIRECT_DU_PHONG,
     TTL_GIA_HIEN_TAI,
     TTL_LICH_SU,
     TTL_TAI_CHINH,
@@ -20,7 +21,9 @@ from zstock.data_ssi import (
     ProviderError,
     SsiProvider,
     phan_tich_gia_hien_tai_ssi,
+    phan_tich_gia_tu_nen,
     phan_tich_lich_su_ssi,
+    phan_tich_lich_su_vndirect,
     phan_tich_tai_chinh_vietcap,
     phan_tich_vn100_ssi,
 )
@@ -154,12 +157,76 @@ def test_loi_mang_retry_toi_da_2_lan_va_khong_quay_ve_gia(tmp_path):
         raise urllib.error.URLError("mất kết nối")
 
     prov = SsiProvider(cache_dir=tmp_path, fetch_fn=bad_fetch, sleep_fn=sleeps.append)
-    with pytest.raises(ProviderError, match="Không dùng dữ liệu giả"):
+    with pytest.raises(ProviderError, match="Cả hai nguồn giá đều lỗi"):
         prov.gia_hien_tai("FPT")
-    assert len(calls) == 3  # 1 lần đầu + 2 lần retry
-    assert len(sleeps) == 2
+    # 3 lần SSI + 3 lần VNDirect = 6 lần gọi, 4 lần sleep retry
+    assert len(calls) == 6
+    assert any("ssi.com.vn" in c[0] for c in calls)
+    assert any("vndirect.com.vn" in c[0] for c in calls)
+    assert len(sleeps) == 4
     ua = calls[0][2]["User-Agent"]
     assert ua == USER_AGENT and "Mozilla" not in ua
+
+
+# --- 2b. Dự phòng VNDirect trên fixture thật ---
+
+
+@pytest.mark.parametrize(
+    ("ma", "dong_cuoi_vnd", "kl_cuoi"),
+    [
+        ("FPT", 47_050.0, 6_372_000),
+        ("HPG", 19_350.0, 18_798_700),
+        ("VCB", 45_300.0, 7_839_900),
+    ],
+)
+def test_parse_vndirect_fixture_that_va_quy_doi_vnd(ma, dong_cuoi_vnd, kl_cuoi):
+    bars = phan_tich_lich_su_vndirect(_doc_fixture(f"vndirect_history_{ma}.json"))
+    assert len(bars) >= 15
+    assert [b["ngay"] for b in bars] == sorted(b["ngay"] for b in bars)
+    cuoi = bars[-1]
+    assert cuoi["ngay"] == "2026-12-21"
+    assert cuoi["dong"] == dong_cuoi_vnd
+    assert cuoi["khoi_luong"] == kl_cuoi
+
+    gia = phan_tich_gia_tu_nen(bars, ma, NGUON_VNDIRECT_DU_PHONG)
+    assert gia["ma"] == ma and gia["gia"] == dong_cuoi_vnd
+    assert gia["nguon"] == NGUON_VNDIRECT_DU_PHONG
+
+
+def test_ssi_loi_3_lan_chuyen_sang_vndirect(tmp_path):
+    calls = []
+    vnd_fpt = _doc_fixture("vndirect_history_FPT.json")
+
+    def fake_fetch(url, timeout, headers):
+        calls.append(url)
+        if "ssi.com.vn" in url:
+            raise urllib.error.URLError("SSI tạm lỗi")
+        if "vndirect.com.vn" in url:
+            return vnd_fpt
+        raise AssertionError(url)
+
+    prov = SsiProvider(cache_dir=tmp_path, fetch_fn=fake_fetch, sleep_fn=lambda _: None)
+    gia = prov.gia_hien_tai("FPT")
+    assert gia["gia"] == 47_050.0
+    assert gia["nguon"] == NGUON_VNDIRECT_DU_PHONG
+    assert sum("ssi.com.vn" in u for u in calls) == 3
+    assert sum("vndirect.com.vn" in u for u in calls) == 1
+
+    calls.clear()
+    bars, nguon = prov.lich_su_kem_nguon("FPT", date(2026, 12, 1), date(2026, 12, 21))
+    assert bars[-1]["dong"] == 47_050.0
+    assert nguon == NGUON_VNDIRECT_DU_PHONG
+    assert sum("ssi.com.vn" in u for u in calls) == 3
+    assert sum("vndirect.com.vn" in u for u in calls) == 1
+
+
+def test_ssi_va_vndirect_lich_su_deu_loi_nem_provider_error(tmp_path):
+    def bad_fetch(url, timeout, headers):
+        raise urllib.error.URLError("rớt mạng")
+
+    prov = SsiProvider(cache_dir=tmp_path, fetch_fn=bad_fetch, sleep_fn=lambda _: None)
+    with pytest.raises(ProviderError, match="SSI.*VNDirect"):
+        prov.lich_su_kem_nguon("FPT", date(2026, 12, 1), date(2026, 12, 21))
 
 
 @pytest.mark.parametrize("code", [403, 404, 429])
