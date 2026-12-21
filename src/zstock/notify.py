@@ -178,6 +178,18 @@ def _gui_discord_mot(tin: dict[str, Any], url: str) -> bool:
     return False
 
 
+def _dinh_dang_noi_dung_zdesk(noi_dung: str) -> str:
+    """Gắn dòng miễn trừ vào nội dung Z Desk và giữ tổng độ dài <= 300 ký tự."""
+    nd = " ".join(noi_dung.split())
+    if DISCLAIMER in nd:
+        return cat(nd, 300)
+    max_body = 300 - len(DISCLAIMER) - 1
+    if max_body <= 0:
+        return cat(DISCLAIMER, 300)
+    body = cat(nd, max_body)
+    return f"{body} {DISCLAIMER}" if body else DISCLAIMER
+
+
 def gui(tieu_de: str, noi_dung: str, gap: bool = False) -> dict[str, bool | None]:
     """Gửi cảnh báo qua hai kênh độc lập: `zdesk notify` và Discord webhook.
 
@@ -187,7 +199,7 @@ def gui(tieu_de: str, noi_dung: str, gap: bool = False) -> dict[str, bool | None
         - `discord`: True nếu đã gửi; False nếu lỗi và xếp vào `discord_outbox.jsonl`;
           None nếu chưa cấu hình webhook (tắt âm thầm).
     """
-    tin_zdesk = {"tieu_de": cat(tieu_de, 60), "noi_dung": cat(noi_dung, 300), "gap": bool(gap)}
+    tin_zdesk = {"tieu_de": cat(tieu_de, 60), "noi_dung": _dinh_dang_noi_dung_zdesk(noi_dung), "gap": bool(gap)}
     zdesk_ok = False
     try:
         zdesk_ok = _goi(tin_zdesk)
@@ -264,6 +276,21 @@ def gui_lai() -> int:
     return tong
 
 
+def _in_an_toan(msg: str) -> None:
+    """In tiếng Việt an toàn trên console cp1252 (không văng UnicodeEncodeError)."""
+    for stream in (sys.stdout,):
+        try:
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError, AttributeError):
+            pass
+    try:
+        print(msg)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(msg.encode(enc, errors="replace").decode(enc, errors="replace"))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Gửi cảnh báo Z Stock (Z Desk + Discord)")
     ap.add_argument("--thu-discord", action="store_true", help="gửi một tin kiểm tra tới Discord webhook")
@@ -271,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.thu_discord:
         url = _doc_discord_webhook()
         if not url:
-            print("Chưa cấu hình Discord webhook (đặt ZSTOCK_DISCORD_WEBHOOK hoặc tạo discord.json trong data_dir).")
+            _in_an_toan("Chưa cấu hình Discord webhook (đặt ZSTOCK_DISCORD_WEBHOOK hoặc tạo discord.json trong data_dir).")
             return 1
         tin = {
             "tieu_de": "Kiểm tra kết nối Discord",
@@ -279,9 +306,9 @@ def main(argv: list[str] | None = None) -> int:
             "gap": False,
         }
         if _gui_discord_mot(tin, url):
-            print("Đã gửi tin kiểm tra Discord thành công.")
+            _in_an_toan("Đã gửi tin kiểm tra Discord thành công.")
             return 0
-        print("Gửi tin kiểm tra Discord thất bại (xem log cảnh báo, không in URL).")
+        _in_an_toan("Gửi tin kiểm tra Discord thất bại (xem log cảnh báo, không in URL).")
         return 1
     ap.print_help()
     return 0

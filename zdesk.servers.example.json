@@ -8,7 +8,7 @@
     "z-stock-danh-muc": {
       "command": "D:\\z Stock\\.venv\\Scripts\\python.exe",
       "args": ["-m", "zstock.danh_muc"],
-      "allowWriteTools": ["ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao"],
+      "allowWriteTools": ["ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao", "them_theo_doi", "xoa_theo_doi"],
       "private": true
     }
   }
