@@ -1,0 +1,124 @@
+"""Server MCP `z-stock-danh-muc`: dữ liệu tiền riêng tư. Khai `private: true` trong Z Desk.
+
+Luật cứng: không đặt lệnh mua bán, không nối tài khoản chứng khoán, không chuyển tiền.
+`ghi_giao_dich` chỉ GHI LẠI giao dịch do chủ tự nhập.
+"""
+from __future__ import annotations
+
+from datetime import date
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+from . import db
+from .data import chuan_hoa_ma, get_provider
+
+DOC = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+GHI = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+XOA = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
+
+
+def _gia(ma: str) -> float:
+    hn = date.today()
+    from datetime import timedelta
+    bars = get_provider().lich_su(ma, hn - timedelta(days=10), hn)
+    if not bars:
+        raise ValueError(f"Không có giá cho {ma}")
+    return bars[-1]["dong"]
+
+
+def _vi_tri(conn):
+    rows = conn.execute("SELECT * FROM giao_dich").fetchall()
+    return db.replay(rows)
+
+
+def xem_danh_muc() -> dict:
+    """Các mã đang giữ: số lượng, giá vốn bình quân, giá hiện tại, giá trị."""
+    with db.connect() as conn:
+        ds = []
+        for ma, p in sorted(_vi_tri(conn).items()):
+            if p["so_luong"] == 0:
+                continue
+            gia = _gia(ma)
+            ds.append({"ma": ma, "so_luong": p["so_luong"], "gia_von_tb": round(p["von"] / p["so_luong"]),
+                       "gia_hien_tai": gia, "gia_tri": round(gia * p["so_luong"])})
+    return {"vi_the": ds, "tong_gia_tri": sum(x["gia_tri"] for x in ds), "nguon_gia": get_provider().nguon}
+
+
+def lai_lo() -> dict:
+    """Lãi/lỗ chưa chốt (theo giá hiện tại) và đã chốt (từ các lệnh bán). Chưa tính phí, thuế."""
+    with db.connect() as conn:
+        ds, chua, da = [], 0.0, 0.0
+        for ma, p in sorted(_vi_tri(conn).items()):
+            lo_chua = 0.0
+            if p["so_luong"]:
+                lo_chua = (_gia(ma) - p["von"] / p["so_luong"]) * p["so_luong"]
+            ds.append({"ma": ma, "chua_chot": round(lo_chua), "da_chot": round(p["da_chot"])})
+            chua += lo_chua
+            da += p["da_chot"]
+    return {"chi_tiet": ds, "tong_chua_chot": round(chua), "tong_da_chot": round(da),
+            "luu_y": "Chưa tính phí và thuế.", "nguon_gia": get_provider().nguon}
+
+
+def xem_canh_bao() -> dict:
+    """Các cảnh báo giá đang đặt."""
+    with db.connect() as conn:
+        rows = conn.execute("SELECT id, ma, huong, gia, dang_bat, da_bao FROM canh_bao ORDER BY id").fetchall()
+    return {"canh_bao": [dict(r) for r in rows]}
+
+
+def ghi_giao_dich(ma: str, mua_ban: str, so_luong: int, gia: float, ngay: str | None = None) -> dict:
+    """GHI LẠI một giao dịch bạn đã làm ở nơi khác (mua_ban: 'mua' hoặc 'ban'). Không đặt lệnh thật."""
+    ma = chuan_hoa_ma(ma)
+    if mua_ban not in ("mua", "ban"):
+        raise ValueError("mua_ban phải là 'mua' hoặc 'ban'")
+    if not isinstance(so_luong, int) or so_luong <= 0:
+        raise ValueError("so_luong phải là số nguyên dương")
+    if gia <= 0:
+        raise ValueError("gia phải lớn hơn 0")
+    ngay = date.fromisoformat(ngay).isoformat() if ngay else date.today().isoformat()
+    with db.connect() as conn:
+        rows = list(conn.execute("SELECT * FROM giao_dich").fetchall())
+        db.replay(rows + [{"id": 10**12, "ma": ma, "mua_ban": mua_ban, "so_luong": so_luong, "gia": gia, "ngay": ngay}])
+        cur = conn.execute("INSERT INTO giao_dich (ma,mua_ban,so_luong,gia,ngay) VALUES (?,?,?,?,?)",
+                           (ma, mua_ban, so_luong, gia, ngay))
+    return {"id": cur.lastrowid, "ma": ma, "mua_ban": mua_ban, "so_luong": so_luong, "gia": gia, "ngay": ngay}
+
+
+def dat_canh_bao(ma: str, huong: str, gia: float) -> dict:
+    """Báo qua điện thoại khi giá chạm ngưỡng. huong: 'tren' (giá >= ngưỡng) hoặc 'duoi' (giá <= ngưỡng)."""
+    ma = chuan_hoa_ma(ma)
+    if huong not in ("tren", "duoi"):
+        raise ValueError("huong phải là 'tren' hoặc 'duoi'")
+    if gia <= 0:
+        raise ValueError("gia phải lớn hơn 0")
+    with db.connect() as conn:
+        cur = conn.execute("INSERT INTO canh_bao (ma,huong,gia) VALUES (?,?,?)", (ma, huong, gia))
+    return {"id": cur.lastrowid, "ma": ma, "huong": huong, "gia": gia}
+
+
+def xoa_canh_bao(id: int) -> dict:
+    """Xóa một cảnh báo theo id."""
+    with db.connect() as conn:
+        cur = conn.execute("DELETE FROM canh_bao WHERE id = ?", (id,))
+    if cur.rowcount == 0:
+        raise ValueError(f"Không có cảnh báo id={id}")
+    return {"da_xoa": id}
+
+
+def build() -> FastMCP:
+    mcp = FastMCP("z-stock-danh-muc")
+    for f in (xem_danh_muc, lai_lo, xem_canh_bao):
+        mcp.tool(annotations=DOC)(f)
+    mcp.tool(annotations=GHI)(ghi_giao_dich)
+    mcp.tool(annotations=GHI)(dat_canh_bao)
+    mcp.tool(annotations=XOA)(xoa_canh_bao)
+    return mcp
+
+
+def main() -> None:
+    build().run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

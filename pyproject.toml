@@ -1,0 +1,26 @@
+[project]
+name = "z-stock"
+version = "0.1.0"
+description = "MCP Z Stock chạy trên PC: dữ liệu thị trường, danh mục cá nhân, báo giá chạm ngưỡng qua Z Desk."
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.2,<2"]
+
+[project.optional-dependencies]
+vnstock = ["vnstock"]
+dev = ["pytest"]
+
+[project.scripts]
+z-stock-thi-truong = "zstock.thi_truong:main"
+z-stock-danh-muc = "zstock.danh_muc:main"
+z-stock-theo-doi = "zstock.theo_doi:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
