@@ -6,3 +6,6 @@ notify_outbox.jsonl
 discord_outbox.jsonl
 discord.json
 .pytest_cache/
+cache/
+data/
+backtest_*.json
