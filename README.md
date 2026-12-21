@@ -47,6 +47,35 @@ SQLite nằm ở `%LOCALAPPDATA%\z-stock\zstock.db` (đổi bằng `ZSTOCK_DB`).
 `scripts/cai_task_scheduler.ps1` cài Task Scheduler (5 phút một lần, 9:00–15:00, thứ Hai–thứ Sáu); bạn chạy tay.
 **Phụ thuộc Phần A:** `zdesk notify` thuộc repo ai-petserve, chưa có. Đến lúc đó tin xếp vào `notify_outbox.jsonl` và tự gửi lại ở lần chạy sau khi lệnh có mặt. Giới hạn 6 tin/giờ, gộp tin trùng và giờ yên lặng do Z Desk xử lý.
 
+### Gửi song song sang Discord (webhook)
+Mọi cảnh báo gửi qua `notify.gui()` (cả chạm ngưỡng giá lẫn `--gap` mất nguồn dữ liệu) sẽ được gửi **song song** tới một kênh Discord nếu bạn cấu hình webhook. Hai kênh độc lập hoàn toàn: kênh này lỗi không chặn kênh kia.
+
+- **Không cần bot, không cần tài khoản người dùng**, chỉ dùng `urllib` chuẩn.
+- **Không gắn `@everyone`/`@here`** (`allowed_mentions: {"parse": []}`). Giới hạn 2000 ký tự (tự cắt gọn phần nội dung), timeout 10s, xử lý HTTP `429` (`retry_after`, thử lại tối đa 2 lần).
+- **Nội dung an toàn:** cảnh báo chỉ gồm mã, giá, ngưỡng, loại tín hiệu; mặc định **không** gửi thông tin cá nhân, số lượng cổ phiếu hay giá vốn.
+- **Lỗi gửi:** tự lưu vào `discord_outbox.jsonl` trong `data_dir()` để thử lại lượt sau (không mất cảnh báo, không gửi lặp).
+- **Chưa cấu hình URL:** Discord tự tắt âm thầm, `zdesk notify` vẫn hoạt động bình thường.
+
+#### Cách tạo webhook Discord và đặt URL
+1. Mở Discord server của bạn → **Cài đặt kênh** (Edit Channel) → **Tích hợp** (Integrations) → **Webhook** → **Tạo Webhook mới** (New Webhook) → **Sao chép URL Webhook**.
+2. Đặt URL bí mật bằng **một trong hai cách** (không bao giờ commit vào git):
+   - **Biến môi trường:** `ZSTOCK_DISCORD_WEBHOOK`
+     ```powershell
+     $env:ZSTOCK_DISCORD_WEBHOOK = "https://discord.com/api/webhooks/..."
+     ```
+   - **File ngoài repo** `discord.json` trong `data_dir()` (mặc định `%LOCALAPPDATA%\z-stock\discord.json`):
+     ```json
+     {
+       "webhook_url": "https://discord.com/api/webhooks/..."
+     }
+     ```
+3. **Thử gửi một tin kiểm tra** (chỉ chạy khi bạn chủ động kiểm tra):
+   ```powershell
+   .venv\Scripts\python -m zstock.notify --thu-discord
+   ```
+
+> **Cảnh báo bảo mật:** **Ai có URL webhook này đều gửi được tin vào kênh Discord của bạn.** Không chia sẻ, không dán vào issue/log/chat công khai, không commit `discord.json` hay `discord_outbox.jsonl`.
+
 ## Chạy thử
 ```bash
 python -m venv .venv && .venv/Scripts/pip install -e ".[dev]" && .venv/Scripts/python -m pytest

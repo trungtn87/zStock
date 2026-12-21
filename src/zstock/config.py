@@ -19,3 +19,11 @@ def db_path() -> Path:
 
 def outbox_path() -> Path:
     return data_dir() / "notify_outbox.jsonl"
+
+
+def discord_config_path() -> Path:
+    return data_dir() / "discord.json"
+
+
+def discord_outbox_path() -> Path:
+    return data_dir() / "discord_outbox.jsonl"
