@@ -17,7 +17,7 @@
 
 **Dữ liệu chưa có trong Z Stock:**
 - Tăng trưởng doanh thu & lợi nhuận (`tang_truong_doanh_thu_pct`, `tang_truong_loi_nhuan_pct`) đang trả `None`.
-- Trường **phân ngành chuẩn (ICB/GICS)** chưa có trong phản hồi `/stock/group/VN100`. Trong thử nghiệm nghiên cứu này, nhóm **Ngân hàng** (20/100 mã) được nhận diện tạm bằng từ khoá `"ngân hàng"` / `"bank"` trong tên công ty. Khi viết code thật nên bổ sung bảng ánh xạ ngành chuẩn.
+- Trường **phân ngành chuẩn (ICB/GICS)** chưa có trong phản hồi `/stock/group/VN100`. Trong thử nghiệm nghiên cứu này, nhóm **Ngân hàng** (18/100 mã) và **Chứng khoán** (12/100 mã) được phân biệt bằng từ khoá trong tên công ty (tách `CTS`, `VPX` sang nhóm Chứng khoán thay vì xếp nhầm vào Ngân hàng). Khi viết code thật nếu dùng lọc theo ngành nên có bảng ánh xạ ngành chuẩn.
 - Vietcap IQ thực tế có trả thêm một số trường khác (ví dụ `dividendYield`, `debtToEquity`, `currentRatio`, `netInterestMargin`, `npl`…), nhưng `SsiProvider.chi_so_tai_chinh` hiện chưa đưa ra ngoài.
 - Dữ liệu lịch sử SSI hiện lấy được khoảng ~1 năm (251–272 phiên), chưa đủ kiểm chứng xuyên chu kỳ 3–5 năm.
 
@@ -49,38 +49,43 @@ Với mức cản `R`:
 2. **Tiệm cận trong x% (Near zone):** `high[t] >= R * (1 - x)` và `close[t] >= R * (1 - x - 0.01)` (thường `x = 2%`). Không bị lỡ khi giá quay đầu trước cản 1–2%, nhưng phát tín hiệu dày nhất.
 3. **Bị từ chối (Rejection candle):** Giá chạm vùng cản (`high[t] >= R * (1 - x)`) **và** đóng cửa dưới cản (`close[t] < R`) **và** nến từ chối: râu trên dài (`high - max(open, close) >= max(1.5 * |close - open|, 0.35 * (high - low))`) hoặc nến đỏ đóng ở 40% dưới biên độ (`close < open` và `(close - low)/(high - low) <= 0.4`). Giảm nhiễu khi giá đang breakout mạnh.
 
-> **Nhận xét từ backtest mục 4:** Với Swing High (`S1`), thêm điều kiện nến từ chối (`S1c`) cắt được từ `3.349` tín hiệu thô xuống gần một nửa so với `S1a` (`6.454`) và gần `1/3` so với `S1b` (`9.038`), trước khi áp cooldown. Với BB Upper (`S2c`), tỷ lệ sai sau 5 phiên giảm từ `40,8%` xuống `35,8%`, và sau 20 phiên từ `33,7%` xuống `27,6%`.
+> **Nhận xét từ backtest mục 4:** Với Swing High (`S1`), thêm điều kiện nến từ chối (`S1c`) giảm **xuống còn** `3.349` tín hiệu thô (giảm gần một nửa so với `S1a` `6.454` và gần `2/3` so với `S1b` `9.038`), trước khi áp cooldown. Với BB Upper, kết quả tách biến ở Mục 4.2 cho thấy **chính điều kiện nến từ chối** (`S2c0` vs `S2a`) kéo tỷ lệ sai sau 5 phiên từ `40,8%` xuống `36,7%` và sau 20 phiên từ `33,7%` xuống `28,8%` — trong khi thêm riêng proxy `> MA50` (`S2a*` vs `S2a`) hầu như không làm đổi kết quả.
 
 ---
 
-## 2. Quy tắc "cổ phiếu tốt" (cần Owner chọn hướng)
+## 2. Quy tắc "cổ phiếu tốt" *(tham khảo — Owner đã chốt BỎ quét VN100 theo lịch)*
+
+> **Cập nhật quyết định của Owner:** **Tắt hẳn quét VN100 định kỳ.** Danh sách mã được theo dõi do Owner tự quản (bảng `theo_doi` và danh mục nắm giữ). Phần dưới giữ lại làm số liệu tham khảo nếu sau này Owner tự lọc tay qua MCP `loc_vn100`.
 
 Thử nghiệm trực tiếp trên **100/100 mã VN100** với dữ liệu thật lấy ngày `2026-12-21` (100 mã có đủ chỉ số Vietcap IQ, 100 mã có `>= 251` nến SSI, **0 lỗi**).
 
-### 2.1. Bằng chứng thiên lệch ngành (Ngân hàng vs Phi ngân hàng)
+### 2.1. Bằng chứng thiên lệch ngành (Ngân hàng vs Chứng khoán vs Còn lại)
 
-| Nhóm | Số mã | `PE` trung vị (P25–P75) | `PB` trung vị (P25–P75) | `ROE` trung vị (P25–P75) | `ROA` trung vị (P25–P75) |
+> *Đã sửa lỗi phân loại từ khoá ở bản nháp đầu: `CTS` (Chứng khoán Ngân hàng Công Thương) và `VPX` (Chứng khoán VPBank) đã được tách đúng sang nhóm Chứng khoán.*
+
+| Nhóm | Số mã | `PE` trung vị | `PB` trung vị | `ROE` trung vị | `ROA` trung vị |
 |---|---:|---:|---:|---:|---:|
-| **Ngân hàng** *(nhận diện qua tên công ty)* | 20 | **7,04** (6,09–9,66) | **1,12** (1,03–1,36) | **16,34%** (12,32–18,74%) | **1,47%** (1,10–1,89%) |
-| **Phi ngân hàng** | 80 | **11,50** (7,43–16,97) | **1,29** (0,91–2,09) | **13,21%** (8,01–22,20%) | **4,88%** (2,71–9,46%) |
+| **Ngân hàng** | **18** | **6,88** | **1,12** | **16,86%** | **1,47%** |
+| **Chứng khoán** | **12** | **14,52** | **1,36** | **8,66%** | **3,98%** |
+| **Còn lại (phi NH/CK)** | **70** | **9,91** | **1,25** | **14,36%** | **5,55%** |
 
-**Kết luận quan trọng:** Nếu áp chung ngưỡng `ROA >= 5%` mà không tách ngành, **toàn bộ 20/20 ngân hàng bị loại oan** do đặc thù đòn bẩy tài chính cao của ngành ngân hàng (ROA trung vị chỉ 1,47%). Ngược lại, nếu chỉ lọc `PE <= 12` và `PB <= 1.5`, nhóm ngân hàng sẽ chiếm tỷ trọng rất lớn (14/45 mã, tức 31% danh sách dù chỉ chiếm 20% VN100).
+**Kết luận quan trọng:** Nếu áp chung ngưỡng `ROA >= 5%` mà không tách ngành, **toàn bộ 18/18 ngân hàng và 12/12 công ty chứng khoán bị loại** do đặc thù đòn bẩy tài chính (ROA trung vị lần lượt chỉ 1,47% và 3,98%). Ngược lại, nếu chỉ lọc `PE <= 12` và `PB <= 1.5`, nhóm ngân hàng chiếm 13/45 mã (28,9% danh sách dù chỉ chiếm 18% VN100).
 
 ### 2.2. Bốn hướng sàng lọc và số mã thoả thực tế trên VN100
 
 > Không nêu tên mã cụ thể và không xếp hạng "nên mua". Bảng dưới chỉ để thấy quy tắc **quá lỏng** hay **quá chặt**.
 
-| Hướng | Tiêu chí thử nghiệm | Tổng mã thoả / 100 | Ngân hàng | Phi NH | Nhận xét độ lỏng/chặt & thiên lệch |
-|---|---|---:|---:|---:|---|
-| **G1a — Định giá chặt** | `0 < PE <= 12` **và** `0 < PB <= 1.5` | **45** | 14 | 31 | Khá lỏng ở giai đoạn thị trường giảm; thiên về ngân hàng/tài chính/BĐS/thép. |
-| **G1b — Định giá vừa** | `0 < PE <= 15` **và** `0 < PB <= 2.0` | **61** | 15 | 46 | Quá lỏng (lấy hơn nửa rổ VN100), khó làm danh sách theo dõi. |
-| **G2a — Hiệu quả (không tách ngành)** | `ROE >= 15%` **và** `ROA >= 5%` | **28** | **0** | 28 | Số lượng vừa phải nhưng **loại sạch 20/20 ngân hàng** do thiên lệch đòn bẩy. |
-| **G2b — Hiệu quả (tách ngành NH)** | `ROE >= 15%` **và** (Ngân hàng *hoặc* `ROA >= 5%`) | **41** | 13 | 28 | Công bằng hơn giữa các ngành, nhưng hơi rộng nếu không kèm lọc giá hoặc xu hướng. |
-| **G3 — Kỹ thuật / Xu hướng** | `Close > MA50 > MA200`, `RSI(14) ∈ [45, 70]`, `GTGD TB 20p >= 10 tỷ` | **5** | 1 | 4 | Rất chặt trong giai đoạn thị trường giảm (chỉ `12` mã `Close > MA50`, `10` mã `Close > MA200`). |
-| **G1+G2 (không tách ngành)** | `0 < PE <= 15`, `0 < PB <= 2.5`, `ROE >= 15%`, `ROA >= 5%` | **21** | **0** | 21 | Vừa phải để đưa vào danh sách theo dõi, nhưng vẫn bỏ sót toàn bộ ngân hàng. |
-| **G1+G2 (tách ngành)** | Như trên nhưng miễn điều kiện `ROA >= 5%` cho Ngân hàng | **34** | 13 | 21 | Rộng hơn; dễ thu gọn khi nâng ngưỡng `ROE >= 18%` hoặc thêm lọc xu hướng/đợi giá về vùng hỗ trợ. |
-| **G4a — Kết hợp vừa (tách ngành)** | `G1+G2 (tách ngành)` **+** `Close > MA50` *(hoặc `> MA200`)* | **1** | 0 | 1 | Quá chặt khi thị trường suy yếu; có thể không có tín hiệu nhiều tuần liền. |
-| **G4b — Kết hợp chặt (tách ngành)** | `G1+G2 (tách ngành)` **+** `G3` (`Close > MA50 > MA200`…) | **0** | 0 | 0 | Không ra mã nào ở thời điểm hiện tại. |
+| Hướng | Tiêu chí thử nghiệm | Tổng mã thoả / 100 | Ngân hàng | Chứng khoán | Khác | Nhận xét độ lỏng/chặt & thiên lệch |
+|---|---|---:|---:|---:|---:|---|
+| **G1a — Định giá chặt** | `0 < PE <= 12` **và** `0 < PB <= 1.5` | **45** | 13 | 3 | 29 | Khá lỏng ở giai đoạn thị trường giảm; thiên về ngân hàng/BĐS/thép. |
+| **G1b — Định giá vừa** | `0 < PE <= 15` **và** `0 < PB <= 2.0` | **61** | — | — | — | Quá lỏng (hơn nửa rổ VN100), khó làm danh sách theo dõi. |
+| **G2a — Hiệu quả (không tách ngành)** | `ROE >= 15%` **và** `ROA >= 5%` | **28** | **0** | **0** | 28 | Loại sạch toàn bộ **18/18 NH** và **12/12 CK** do thiên lệch đòn bẩy. |
+| **G2b — Hiệu quả (tách ngành NH)** | `ROE >= 15%` **và** (Ngân hàng *hoặc* `ROA >= 5%`) | **41** | 13 | 0 | 28 | Công bằng hơn với NH, nhưng CK vẫn không đạt `ROA >= 5%`. |
+| **G3 — Kỹ thuật / Xu hướng** | `Close > MA50 > MA200`, `RSI(14) ∈ [45, 70]`, `GTGD TB 20p >= 10 tỷ` | **5** | — | — | — | Rất chặt trong giai đoạn thị trường giảm (chỉ `12` mã `Close > MA50`, `10` mã `Close > MA200`). |
+| **G1+G2 (không tách ngành)** | `0 < PE <= 15`, `0 < PB <= 2.5`, `ROE >= 15%`, `ROA >= 5%` | **21** | **0** | **0** | 21 | Vừa phải để theo dõi, nhưng bỏ sót toàn bộ NH/CK. |
+| **G1+G2 (tách ngành NH)** | Như trên nhưng miễn điều kiện `ROA >= 5%` cho Ngân hàng | **34** | 13 | 0 | 21 | Rộng hơn; có thể thu gọn nếu nâng ngưỡng `ROE` hoặc thêm lọc xu hướng. |
+| **G4a — Kết hợp vừa** | `G1+G2 (tách ngành NH)` **+** `Close > MA50` *(hoặc `> MA200`)* | **1** | 0 | 0 | 1 | Quá chặt khi thị trường suy yếu. |
+| **G4b — Kết hợp chặt** | `G1+G2 (tách ngành NH)` **+** `G3` (`Close > MA50 > MA200`…) | **0** | 0 | 0 | 0 | Không ra mã nào ở thời điểm hiện tại. |
 
 **Cảnh báo chung cho mọi hướng cơ bản:**
 - Chưa có dữ liệu **tăng trưởng doanh thu/lợi nhuận**, nên không phân biệt được cổ phiếu "rẻ vì tốt bị bán tháo" với "rẻ vì lợi nhuận đang suy giảm" (value trap).
@@ -139,16 +144,19 @@ Trong giai đoạn `2025-11-16 → 2026-12-21`, rổ VN100 **giảm mạnh**:
 | **S1b:** Swing High tiệm cận 2% | 1.276 *(12,76)* | -0,18% *(-0,42%)* | -2,78 → +1,93 | 43,2% | -1,07% *(-1,18%)* | 39,0% | -2,42% *(-2,58%)* | -7,37 → +2,23 | 34,7% |
 | **S1c:** Swing High 2% + nến từ chối | 1.028 *(10,28)* | -0,36% *(-0,64%)* | -2,85 → +1,92 | 40,9% | -1,07% *(-1,48%)* | 38,0% | -2,26% *(-2,47%)* | -7,04 → +2,29 | 35,4% |
 | **S1c\*:** S1c + proxy lãi `> MA50` | 552 *(5,52)* | -0,39% *(-0,62%)* | -2,95 → +1,60 | 40,8% | -1,07% *(-1,52%)* | 38,1% | -2,57% *(-2,97%)* | -7,45 → +1,76 | 33,1% |
-| **S2a:** BB Upper (20,2) | 347 *(3,47)* | -0,39% *(-0,82%)* | -3,65 → +2,20 | 40,8% | -1,24% *(-1,87%)* | 36,4% | -2,97% *(-2,89%)* | -8,52 → +2,65 | 33,7% |
+| **S2a:** BB Upper (20,2) *(không `>MA50`)* | 347 *(3,47)* | -0,39% *(-0,82%)* | -3,65 → +2,20 | 40,8% | -1,24% *(-1,87%)* | 36,4% | -2,97% *(-2,89%)* | -8,52 → +2,65 | 33,7% |
+| **S2a\*:** BB Upper + proxy lãi `> MA50` | 314 *(3,14)* | -0,33% *(-0,85%)* | -3,17 → +2,24 | 40,5% | -1,15% *(-1,75%)* | 35,6% | -3,07% *(-3,46%)* | -8,58 → +2,46 | 33,1% |
 | **S2b:** BB Upper + `RSI >= 70` | 108 *(1,08)* | -0,53% *(-0,86%)* | -3,53 → +2,65 | 40,7% | -1,34% *(-1,56%)* | 34,6% | **-4,11%** *(-4,00%)* | -8,88 → +2,33 | **29,1%** |
-| **S2c:** BB Upper + từ chối + `> MA50` | 362 *(3,62)* | **-0,74%** *(-0,97%)* | -3,54 → +1,49 | **35,8%** | -1,46% *(-1,49%)* | 38,2% | -3,46% *(-3,79%)* | -8,62 → +0,92 | **27,6%** |
+| **S2c0:** BB Upper + từ chối *(không `>MA50`)* | 465 *(4,65)* | **-0,80%** *(-1,00%)* | -3,37 → +1,44 | 36,7% | -1,39% *(-1,75%)* | 37,8% | -3,45% *(-3,79%)* | -8,87 → +1,33 | 28,8% |
+| **S2c:** BB Upper + từ chối + `> MA50` | 362 *(3,62)* | -0,74% *(-0,97%)* | -3,54 → +1,49 | **35,8%** | -1,46% *(-1,49%)* | 38,2% | -3,46% *(-3,79%)* | -8,62 → +0,92 | **27,6%** |
 | **S3:** Hồi lên MA200 từ dưới | 80 *(0,80)* | **-0,84%** *(-0,98%)* | -2,95 → +0,60 | **35,1%** | -1,35% *(-1,73%)* | 36,8% | -2,81% *(-3,46%)* | -6,17 → -0,12 | **23,0%** |
 | **S4:** Volume Profile POC + từ chối | 420 *(4,20)* | -0,16% *(-0,37%)* | -2,75 → +1,99 | 43,1% | -0,97% *(-1,56%)* | 35,5% | -2,32% *(-3,30%)* | -7,91 → +2,22 | 35,2% |
 
 *\*Ở dòng Baseline của bảng Bán, cột "sai" được đổi sang tỷ lệ tăng (`ret > 0`, tức `100% - tỷ lệ giảm`) để so trực tiếp với các quy tắc bán.*
 
 **Nhận xét chính:**
-- **S2b** (`BB Upper + RSI >= 70`) và **S2c** (`BB Upper + nến từ chối + >MA50`) cho mức giảm mạnh hơn baseline rõ rệt ở khung 20 phiên (`-4,11%` và `-3,46%` so với baseline `-1,93%`), đồng thời tần suất hợp lý (`1,08–3,62` lần/mã/năm).
+- **Tách biến `S2a` / `S2c`:** So `S2a` với `S2a*` (chỉ thêm `> MA50`), tỷ lệ sai và trung bình hầu như không đổi (5p: 40,8% → 40,5%; 20p: 33,7% → 33,1%). Ngược lại, so `S2a` với `S2c0` (chỉ thêm **nến từ chối**), trung bình 5p giảm từ `-0,39%` xuống `-0,80%` và tỷ lệ sai 20p giảm từ `33,7%` xuống `28,8%`. Tương tự, `S2c` so với `S2c0` hầu như không đổi. Điều này cho thấy **nến từ chối mới là yếu tố chính tạo khác biệt**, không phải bộ lọc `> MA50`.
+- **S2b** (`BB Upper + RSI >= 70`) và **S2c/S2c0** cho mức giảm mạnh hơn baseline rõ rệt ở khung 20 phiên (`-4,11%` và `-3,45%` / `-3,46%` so với baseline `-1,93%`), đồng thời tần suất hợp lý (`1,08–4,65` lần/mã/năm). Phân bố ngày tín hiệu tương đối phân tán: `S2b` có 108 tín hiệu / 75 ngày (top 5 ngày chiếm **16,7%**); `S2c` có 362 tín hiệu / 141 ngày (top 5 ngày chiếm **12,4%**).
 - **S3** (`Hồi lên MA200 từ dưới`) có tỷ lệ sai 20 phiên thấp nhất (`23,0%`), nhưng rất hiếm (`0,80` lần/mã/năm) và ít khi thoả điều kiện đang có lãi.
 - **S1** (`Swing High`) phát tín hiệu khá dày (`5,5–12,8` lần/mã/năm) và chênh lệch so với baseline ở khung 5–10 phiên không lớn, nhưng dễ hiểu nhất với người dùng khi hiển thị kèm mức giá đỉnh cũ cụ thể.
 
@@ -170,7 +178,8 @@ Trong giai đoạn `2025-11-16 → 2026-12-21`, rổ VN100 **giảm mạnh**:
 - Các quy tắc mua thêm thô (`B1a`, `B2a`) gần như **không khác baseline** và phát tín hiệu quá dày (`15–17` lần/mã/năm).
 - **Thêm xác nhận chững đà rơi tạo khác biệt rõ rệt:**
   - `B2b` tốt hơn `B2a` ở cả 5/10/20 phiên (`+0,27%` vs `-0,43%` sau 5 phiên; tỷ lệ sai giảm từ `54,3%` xuống `46,5%`).
-  - `B3b` (`RSI` cắt lên 30 + đóng cửa tăng) là quy tắc mua thêm duy nhất trong kỳ cho lợi suất **dương ở cả 3 khung** (`+0,68% / +0,46% / +1,75%`, vượt baseline tới `+3,68%` ở khung 20 phiên), tần suất gọn (`2,98` lần/mã/năm).
+  - `B3b` (`RSI` cắt lên 30 + đóng cửa tăng) là quy tắc mua thêm duy nhất trong kỳ cho lợi suất **dương ở cả 3 khung** (`+0,68% / +0,46% / +1,75%`). **Cảnh báo độ tin cậy:** `B3b` **tập trung mạnh vào vài ngày hồi chung của thị trường** — `298` tín hiệu nằm trên `94` ngày khác nhau, nhưng riêng **5 ngày dày nhất chiếm tới 28,9%** tổng số tín hiệu (`2026-07-30`: 21 mã, `2026-03-10`: 19 mã, `2026-03-11`: 19 mã). Do tương quan chéo cao giữa các mã cùng ngày, số mẫu độc lập thực tế nhỏ hơn nhiều so với 298 — **kết quả dương của `B3b` chưa đáng tin** và cần kiểm chứng lại trên dữ liệu dài hạn (`feat/backtest`).
+- **Lưu ý riêng về `B2b`:** Trong backtest 1 năm này, `B2b` **chưa kiểm chứng điều kiện cơ bản** (`ROE >= 15%`) vì Vietcap hiện chỉ trả số liệu mới nhất (áp ngược vào lịch sử sẽ bị look-ahead bias); đồng thời đo drawdown từ **đỉnh 60 phiên** thay cho giá vốn cá nhân.
 - Trong thị trường giảm, các quy tắc đi theo xu hướng (`B1b`, `B1c`, `G3`) cho kết quả kém hơn baseline vì nhiều nhịp hồi rồi gãy lại. Đây là lý do **chỉ 1 năm thị trường giảm** không đủ để bác bỏ xu hướng — trong năm uptrend kết quả có thể đảo ngược hoàn toàn.
 
 ### 4.4. Giới hạn của kiểm chứng
@@ -182,37 +191,36 @@ Trong giai đoạn `2025-11-16 → 2026-12-21`, rổ VN100 **giảm mạnh**:
 
 ---
 
-## 5. Chống báo spam & giới hạn 6 thông báo/giờ/nguồn
+## 5. Chống báo spam & giới hạn 6 thông báo/giờ/kênh
 
-Kênh `zdesk notify --nguon z-stock` đã giới hạn **6 thông báo/giờ/nguồn**, đồng thời Task Scheduler có thể chạy mỗi 5 phút. Đề xuất 3 lớp chống spam:
+Trên `main` đã có cả **Z Desk** (`zdesk notify --nguon z-stock`) và **Discord webhook** (PR #3, `21f3ede`). **Trần 6 thông báo/giờ tính riêng cho từng kênh.**
 
-1. **Cooldown bền trên đĩa theo `(mã, loại_tín_hiệu)`:**
-   - Phát 1 lần rồi tạm nghỉ **`N` phiên giao dịch** (gợi ý: `N = 5` hoặc `N = 10` phiên cho cản/mua thêm; `N = 20` phiên cho tín hiệu vào xu hướng mới).
-   - Lưu trạng thái trong SQLite hoặc JSON bền (cùng `theo_doi_state.json`), kèm điều kiện **lên đạn lại** khi giá rời khỏi vùng cản/hỗ trợ quá `3–5%` hoặc hết cooldown.
-2. **Gộp bản tóm tắt cuối ngày (EOD Digest):**
-   - Toàn bộ kết quả **quét VN100 ("cổ phiếu tốt")** và tín hiệu **mua thêm chưa gấp** gom vào **1 thông báo tóm tắt duy nhất** sau giờ đóng cửa (ví dụ 15:15–15:30).
-   - Nếu có nhiều hơn 3 mã danh mục cùng báo trong một lượt, gộp thành 1 thông báo danh sách ngắn gọn thay vì bắn lẻ từng mã.
-3. **Bảng xếp ưu tiên khi chạm trần 6 tin/giờ:**
+**Quyết định đã chốt của Owner (Câu 5):**
+1. **Chỉ báo khi tín hiệu *xuất hiện lại*:** mỗi `(mã, loại_tín_hiệu)` chỉ báo khi điều kiện chuyển từ **tắt → bật** (điều kiện đã tắt ở lần kiểm tra trước rồi mới bật lại), **không** dùng số phiên nghỉ cố định (cooldown N phiên). Trạng thái lưu bền trên đĩa/DB.
+2. **Riêng lần chạy `11:00` (nến ngày chưa đóng):** tín hiệu gắn nhãn `"tạm thời (nến chưa đóng)"` và **không khoá chống lặp** bằng tín hiệu tạm — nếu đến `15:10` điều kiện không còn thì không coi là tín hiệu đã báo.
+3. **Không dùng bản digest VN100** (vì Owner đã chốt bỏ quét VN100 theo lịch).
+4. **Bảng xếp ưu tiên khi gần chạm trần 6 tin/giờ/kênh:**
 
-| Mức | Loại thông báo | Hành xử khi gần chạm trần 6 tin/giờ |
+| Mức | Loại thông báo | Hành xử khi gần chạm trần 6 tin/giờ/kênh |
 |---:|---|---|
 | **1 (Cao nhất)** | Mất/phục hồi nguồn dữ liệu (`--gap`), cảnh báo giá thủ công Owner tự đặt | Luôn ưu tiên gửi ngay |
 | **2** | "Cân nhắc bán" (đang có lãi + gặp cản kỹ thuật) | Gửi ngay; nếu nhiều mã cùng lượt thì gộp 1 tin |
-| **3** | "Cân nhắc mua thêm" (mã trong danh mục) | Tối đa 1–2 tin/giờ, phần còn lại đẩy sang bản tóm tắt cuối ngày |
-| **4 (Thấp nhất)** | Sàng lọc "cổ phiếu tốt" VN100 | **Không bao giờ** gửi trong giờ giao dịch; chỉ gửi 1 bản digest sau 15:15 |
+| **3** | "Cân nhắc mua thêm" (mã trong danh mục) | Tối đa 1–2 tin/giờ, phần còn lại gộp vào bản cuối lượt |
 
 Mọi thông báo đều có hậu tố cố định: `"Tín hiệu theo quy tắc, không phải khuyến nghị đầu tư."`
 
 ---
 
-## 6. Lịch chạy đề xuất (tôn trọng giới hạn API)
+## 6. Lịch chạy đã chốt (tôn trọng giới hạn API)
 
-| Bộ việc | Lịch chạy đề xuất | Số lần gọi API | Lý do |
+**Quyết định đã chốt của Owner (Câu 6):**
+
+| Bộ việc | Lịch chạy | Số lần gọi API | Lý do |
 |---|---|---|---|
-| **Giá danh mục & cảnh báo thủ công** (hiện có) | Mỗi **5 phút** (hoặc **15 phút**), T2–T6, 9:00–15:00 | ~1 lần/mã trong danh mục/lượt (`TTL = 60s`) | Danh mục cá nhân thường ít mã (5–15 mã), tải rất nhẹ với SSI. Nếu chỉ dùng tín hiệu **nến đóng cửa ngày**, có thể chỉ cần kiểm tra 3 mốc/ngày (11:30, 14:15, 15:05). |
-| **Kiểm tra quy tắc Bán / Mua thêm cho danh mục** | **1–2 lần/ngày** (14:15 để kịp cân nhắc trước ATC, và 15:10 sau khi có nến đóng cửa chính thức) | Lịch sử cached 1 ngày (`TTL = 86.400s`), chỉ lấy mới 1 lần/ngày/mã | Nến ngày chưa đóng cửa dễ tạo râu nến giả; kiểm tra lúc 14:15 & 15:10 giảm mạnh tín hiệu nhiễu. |
-| **Quét VN100 — giá & kỹ thuật** | **1 lần cuối ngày**, T2–T6 lúc **15:15** | 100 lượt SSI lịch sử (~1,5 phút với nhịp nghỉ 0,15s) | SSI đáp ứng tốt; thực nghiệm tải 100/100 mã hết **1 phút 22 giây, 0 lỗi**. |
-| **Làm mới chỉ số tài chính Vietcap IQ** | **Cuốn chiếu 15–20 mã/đêm** lúc **22:00** (giữ `TTL = 7 ngày` & `Crawl-delay 10s`) | 15–20 lượt/đêm (~3 phút/đêm) | Đủ làm mới toàn bộ 100 mã mỗi 5–7 ngày mà không bao giờ dồn 100 lượt (~16,5 phút) vào giờ quét cuối ngày. |
+| **Cảnh báo giá thủ công** (hiện có) | Mỗi **5 phút**, T2–T6, 9:00–15:00 | ~1 lần/mã có cảnh báo/lượt (`TTL = 60s`) | Nhẹ, đảm bảo kịp thời cho ngưỡng giá Owner tự đặt. |
+| **Kiểm tra quy tắc kỹ thuật** (hai danh sách: nắm giữ & theo dõi) | **3 lần/ngày**: **11:00**, **14:15**, **15:10** (T2–T6) | Lịch sử SSI cached 1 ngày (`TTL = 86.400s`) | Lần `11:00` đánh dấu tạm thời (nến chưa đóng); `14:15` kịp cân nhắc trước ATC; `15:10` sau khi có nến đóng cửa. |
+| **Quét VN100 định kỳ** | **ĐÃ TẮT** | 0 | Owner tự quản hai danh sách (theo dõi / nắm giữ). |
+| **Chỉ số tài chính Vietcap IQ** | Chỉ lấy theo yêu cầu cho mã trong hai danh sách hoặc `loc_vn100` (giữ `TTL = 7 ngày`, `Crawl-delay 10s`) | Rất ít (~số mã trong danh sách Owner) | Không cần job đêm quét 100 mã VN100 nữa. |
 
 ---
 
@@ -241,10 +249,12 @@ Mọi thông báo đều có hậu tố cố định: `"Tín hiệu theo quy t�
 - Chưa kiểm chứng với **tăng trưởng doanh thu/lợi nhuận** và **phân ngành chuẩn ICB/GICS**.
 - Chưa chạy mô phỏng có **phí giao dịch, thuế bán 0,1%, trượt giá và giới hạn tỷ trọng vốn**.
 
-### Câu hỏi cần Owner chốt trước khi lập phiếu viết code
-1. **Quy tắc "cân nhắc bán" (khi đang có lãi):** Owner muốn chọn **S1c** (đỉnh cũ Swing High + nến từ chối), **S2b/S2c** (BB Upper + RSI/nến từ chối), hay **tổ hợp** (báo khi thoả bất kỳ cản nào trong 2 cách)? Có thêm đệm phí **+0,5%** vào điều kiện "đang có lãi" không?
+### Trạng thái các quyết định của Owner
+- ~~**Câu 3 (quét VN100 "cổ phiếu tốt"):**~~ **ĐÃ BỎ** — Owner tự quản hai danh sách (`theo_doi` và nắm giữ), tắt hẳn quét VN100 định kỳ.
+- **Câu 5 (chống spam):** **ĐÃ CHỐT** — chỉ báo khi tín hiệu *xuất hiện lại* (tắt → bật), không dùng cooldown số phiên; trần 6 tin/giờ tính riêng cho từng kênh (Z Desk & Discord).
+- **Câu 6 (lịch chạy):** **ĐÃ CHỐT** — cảnh báo giá thủ công giữ **5 phút/lần** (9:00–15:00 T2–T6); quy tắc kỹ thuật chạy **3 lần/ngày lúc 11:00, 14:15, 15:10** (lần 11:00 gắn nhãn tạm thời, không khoá chống lặp).
+
+### Câu hỏi còn mở (CHỜ kết quả backtest dài hạn `feat/backtest`)
+1. **Quy tắc "cân nhắc bán" (khi đang có lãi):** chọn **S1c** (đỉnh cũ Swing High + nến từ chối), **S2b/S2c** (BB Upper + RSI/nến từ chối), **S3**, hay tổ hợp? Có thêm đệm phí **+0,5%** vào điều kiện "đang có lãi" không?
 2. **Định nghĩa "gặp cản":** chọn mức **tiệm cận 2%** (nhạy hơn) hay **bắt buộc có nến từ chối** (ít nhiễu hơn)?
-3. **Quy tắc "cổ phiếu tốt" (VN100):** chọn hướng **G1**, **G2b**, **G3**, hay **G1+G2 (tách ngành)**? Có muốn giữ quy tắc tách riêng ngưỡng `ROA` cho nhóm Ngân hàng không (cần bổ sung bảng ngành chuẩn khi viết code)?
-4. **Quy tắc "cân nhắc mua thêm":** chọn **B2b** (giảm `X%` so với vốn + cơ bản đạt + chững đà rơi) hay **B3b** (`RSI` cắt lên 30 + đóng cửa tăng)? Ngưỡng `X%` là `8%`, `10%` hay `15%`?
-5. **Chống spam:** đồng ý `cooldown = 10 phiên` cho mỗi `(mã, loại tín hiệu)` và gửi bản **digest VN100 duy nhất lúc 15:15–15:30** không?
-6. **Lịch chạy danh mục:** giữ **5 phút/lần** (chỉ cho cảnh báo giá thủ công) và kiểm tra quy tắc kỹ thuật Bán/Mua thêm **2 lần/ngày (14:15 & 15:10)**, đồng thời làm mới Vietcap IQ **cuốn chiếu 15–20 mã/đêm**?
+4. **Quy tắc "cân nhắc mua thêm":** chọn **B2b** (giảm `X%` với `X = 8/10/15%` + chững đà rơi) hay **B3b** (`RSI` cắt lên 30 + đóng cửa tăng)? *(Lưu ý: `B3b` có độ tập trung ngày cao trên mẫu 1 năm nên chưa kết luận sớm.)*
