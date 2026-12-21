@@ -13,11 +13,23 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import db, notify
+from . import db, notify, quy_tac
 from .config import data_dir
 from .data import get_provider
 
 NGUONG_LOI_LIEN_TIEP = 3
+MOC_CHAY_QUY_TAC = ((11, 0), (14, 15), (15, 10))
+
+
+def _la_du_lieu_gia(prov) -> bool:
+    nguon = str(getattr(prov, "nguon", "")).lower()
+    return "du-lieu-gia" in nguon or "khong phai gia that" in nguon
+
+
+def _canh_bao_neu_fake(prov) -> str | None:
+    if _la_du_lieu_gia(prov):
+        return f"CẢNH BÁO: đang chạy bằng dữ liệu giả ({prov.nguon}). Đặt ZSTOCK_PROVIDER=ssi để dùng giá thật."
+    return None
 
 
 def state_path() -> Path:
@@ -119,6 +131,9 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
             state["da_bao_mat_nguon"] = False
             _ghi_trang_thai(state)
 
+    prov = get_provider()
+    canh_bao_nguon = _canh_bao_neu_fake(prov)
+
     return {
         "da_chay": True,
         "da_bao": da_bao,
@@ -127,13 +142,118 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
         "dung_du_phong": dung_du_phong,
         "loi_lien_tiep": state["loi_lien_tiep"],
         "da_bao_mat_nguon": state["da_bao_mat_nguon"],
+        "nguon": prov.nguon,
+        **({"canh_bao_nguon": canh_bao_nguon} if canh_bao_nguon else {}),
+    }
+
+
+def _lay_danh_sach_muc_tieu(conn) -> list[tuple[str, str, float | None, int]]:
+    """Trả về [(ma, loai_danh_sach, gia_von_tb, so_luong)]. KHÔNG quét VN100."""
+    muc_tieu: list[tuple[str, str, float | None, int]] = []
+    da_co_nam_giu: set[str] = set()
+    rows_gd = conn.execute("SELECT * FROM giao_dich").fetchall()
+    for ma, p in sorted(db.replay(rows_gd).items()):
+        if p["so_luong"] > 0:
+            da_co_nam_giu.add(ma)
+            muc_tieu.append((ma, "nam_giu", p["von"] / p["so_luong"], p["so_luong"]))
+    for r in conn.execute("SELECT ma FROM theo_doi ORDER BY ma").fetchall():
+        ma = r["ma"]
+        if ma not in da_co_nam_giu:
+            muc_tieu.append((ma, "theo_doi", None, 0))
+    return muc_tieu
+
+
+def chay_quy_tac(
+    now: datetime | None = None,
+    bo_qua_gio: bool = False,
+    cac_quy_tac: list[quy_tac.QuyTac] | None = None,
+    nen_chua_dong: bool | None = None,
+) -> dict:
+    """Chạy khung quy tắc kỹ thuật trên hai danh sách: nắm giữ & theo dõi.
+
+    - Lịch chạy: 11:00, 14:15, 15:10 (T2–T6).
+    - Mặc định KHÔNG bật quy tắc nào (khi `cac_quy_tac` là None và `quy_tac.json` rỗng).
+    - KHÔNG quét VN100.
+    """
+    now = now or datetime.now()
+    if not bo_qua_gio and not (now.weekday() < 5 and 9 <= now.hour <= 15):
+        return {"da_chay": False, "ly_do": "ngoai gio giao dich", "da_bao": 0}
+
+    prov = get_provider()
+    canh_bao_nguon = _canh_bao_neu_fake(prov)
+    rules = quy_tac.lay_quy_tac_bat() if cac_quy_tac is None else list(cac_quy_tac)
+    if not rules:
+        return {
+            "da_chay": True,
+            "so_quy_tac": 0,
+            "so_ma": 0,
+            "da_bao": 0,
+            "loi": [],
+            "nguon": prov.nguon,
+            **({"canh_bao_nguon": canh_bao_nguon} if canh_bao_nguon else {}),
+        }
+
+    is_incomplete = (now.hour, now.minute) < (15, 0) if nen_chua_dong is None else bool(nen_chua_dong)
+    gui_lai = notify.gui_lai()
+    da_bao = 0
+    loi: list[str] = []
+    so_ma = 0
+
+    with db.connect() as conn:
+        muc_tieu = _lay_danh_sach_muc_tieu(conn)
+        so_ma = len(muc_tieu)
+        tu = now.date() - timedelta(days=400)
+        den = now.date()
+        for ma, loai_ds, gia_von_tb, so_luong in muc_tieu:
+            try:
+                bars = prov.lich_su(ma, tu, den)
+                gia = None
+                if hasattr(prov, "gia_hien_tai"):
+                    r = prov.gia_hien_tai(ma)
+                    gia = r.get("gia") if r else None
+                if gia is None and bars:
+                    gia = bars[-1]["dong"]
+            except Exception as e:
+                loi.append(f"{ma}: {type(e).__name__}: {e}")
+                continue
+
+            dl = quy_tac.DuLieuMa(
+                ma=ma,
+                loai_danh_sach=loai_ds,
+                bars=bars,
+                gia_hien_tai=gia,
+                gia_von_tb=gia_von_tb,
+                so_luong=so_luong,
+                nen_chua_dong=is_incomplete,
+            )
+            tin_ds, loi_ma = quy_tac.danh_gia_va_loc(conn, dl, rules, now)
+            loi.extend(loi_ma)
+            for tin in tin_ds:
+                notify.gui(tin.tieu_de, tin.noi_dung, gap=tin.gap)
+                da_bao += 1
+
+    return {
+        "da_chay": True,
+        "so_quy_tac": len(rules),
+        "so_ma": so_ma,
+        "nen_chua_dong": is_incomplete,
+        "da_bao": da_bao,
+        "gui_lai": gui_lai,
+        "loi": loi,
+        "nguon": prov.nguon,
+        **({"canh_bao_nguon": canh_bao_nguon} if canh_bao_nguon else {}),
     }
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Kiểm tra cảnh báo giá của Z Stock")
+    ap = argparse.ArgumentParser(description="Kiểm tra cảnh báo giá & khung quy tắc của Z Stock")
     ap.add_argument("--bo-qua-gio", action="store_true", help="chạy cả ngoài giờ giao dịch (để thử)")
-    print(chay(bo_qua_gio=ap.parse_args().bo_qua_gio))
+    ap.add_argument("--quy-tac", action="store_true", help="chạy khung quy tắc kỹ thuật trên 2 danh sách (không quét VN100)")
+    args = ap.parse_args()
+    kq = chay_quy_tac(bo_qua_gio=args.bo_qua_gio) if args.quy_tac else chay(bo_qua_gio=args.bo_qua_gio)
+    if kq.get("canh_bao_nguon"):
+        notify._in_an_toan(kq["canh_bao_nguon"])
+    notify._in_an_toan(str(kq))
 
 
 if __name__ == "__main__":

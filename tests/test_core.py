@@ -84,7 +84,11 @@ def test_cong_cu_ghi_khong_duoc_danh_dau_chi_doc():
     assert tools["xem_danh_muc"].annotations.readOnlyHint is True
     for ten in ("ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao"):
         assert tools[ten].annotations.readOnlyHint is False
-    assert set(tools) == {"xem_danh_muc", "lai_lo", "xem_canh_bao", "ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao"}
+    assert set(tools) == {
+        "xem_danh_muc", "lai_lo", "xem_canh_bao", "xem_theo_doi",
+        "ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao",
+        "them_theo_doi", "xoa_theo_doi",
+    }
     tt = {t.name for t in __import__("asyncio").run(thi_truong.build().list_tools())}
     assert tt == {"gia_hien_tai", "lich_su_gia", "chi_bao", "chi_so_tai_chinh", "loc_vn100"}
 
@@ -113,5 +117,6 @@ def test_notify_cat_do_dai_va_gui_lai(monkeypatch, tmp_path):
     notify.gui("x" * 100, "y" * 500)
     t = json.loads(notify.outbox_path().read_text(encoding="utf-8"))
     assert len(t["tieu_de"]) == 60 and len(t["noi_dung"]) == 300
+    assert notify.DISCLAIMER in t["noi_dung"]
     monkeypatch.setattr(notify, "_goi", lambda tin: True)
     assert notify.gui_lai() == 1 and not notify.outbox_path().exists()

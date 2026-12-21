@@ -8,7 +8,7 @@ MCP chứng khoán chạy trên PC cho Z Desk. Phần B của phiếu "MCP trên
 | Server | Công cụ | Ghi chú |
 |---|---|---|
 | `z-stock-thi-truong` | `gia_hien_tai`, `lich_su_gia`, `chi_bao`, `chi_so_tai_chinh`, `loc_vn100` | Công khai, chỉ đọc. Gemini dùng được. |
-| `z-stock-danh-muc` | `xem_danh_muc`, `lai_lo`, `xem_canh_bao` (đọc); `ghi_giao_dich`, `dat_canh_bao`, `xoa_canh_bao` (ghi) | Riêng tư, khai `private: true` (chỉ Claude). Ba công cụ ghi phải ghi tên vào `allowWriteTools` (đã có trong mẫu); AI gọi được nhưng chờ bạn bấm Cho chạy. |
+| `z-stock-danh-muc` | `xem_danh_muc`, `lai_lo`, `xem_canh_bao`, `xem_theo_doi` (đọc); `ghi_giao_dich`, `dat_canh_bao`, `xoa_canh_bao`, `them_theo_doi`, `xoa_theo_doi` (ghi) | Riêng tư, khai `private: true` (chỉ Claude). Các công cụ ghi phải ghi tên vào `allowWriteTools` (đã có trong mẫu); AI gọi được nhưng chờ bạn bấm Cho chạy. **Lưu ý:** Owner tự cập nhật `D:\Z-Desk\zdesk.config.json` (thêm `them_theo_doi`, `xoa_theo_doi` vào `allowWriteTools`). |
 
 Khai vào `servers` của `zdesk.config.json`: xem `zdesk.servers.example.json`.
 
@@ -26,7 +26,7 @@ Khai vào `servers` của `zdesk.config.json`: xem `zdesk.servers.example.json`.
   - Cache trên đĩa trong `%LOCALAPPDATA%\z-stock\cache\` (hoặc `$ZSTOCK_HOME/cache/`): giá hiện tại tối đa **60 giây**, lịch sử OHLCV & VN100 **1 ngày**, chỉ số tài chính **7 ngày**.
   - Giữa hai lần gọi **Vietcap IQ** cách nhau tối thiểu **10 giây**.
   - Timeout 10s, retry tối đa 2 lần. **Nếu API lỗi/chặn/đổi cấu trúc → ném lỗi rõ ràng bằng tiếng Việt, tuyệt đối KHÔNG âm thầm quay về dữ liệu giả.**
-- **Rủi ro cần lưu ý:** đây là các **API nội bộ công khai** của giao diện web SSI iBoard và Vietcap IQ, **không có cam kết SLA** và **có thể đổi cấu trúc hoặc chặn bất cứ lúc nào**. Chưa kiểm chứng trong giờ giao dịch thực (9:00–15:00) và với cổ phiếu sàn HNX/UPCOM.
+- **Rủi ro cần lưu ý:** đây là các **API nội bộ công khai** của giao diện web SSI iBoard và Vietcap IQ, **không có cam kết SLA** và **có thể đổi cấu trúc hoặc chặn bất cứ lúc nào**. Đã kiểm chứng nhanh ngoài giờ giao dịch với 6 mã HNX/UPCOM (`SHS`, `PVS`, `IDC`, `ACV`, `VGI`, `QNS` — đều lấy được giá & lịch sử, 0 lỗi); chưa kiểm chứng trong giờ giao dịch thực (9:00–15:00).
 - **`VnstockProvider` (chưa kiểm chứng):** gói `vnstock` hiện bị gỡ khỏi PyPI (HTTP 404, 21/12/2026) và chuyển sang kho riêng `vnstocks.com/api/packages`. Không đặt làm mặc định ngầm; chỉ giữ mã dự phòng có đánh dấu `vnstock (chua kiem chung)`.
 
 ### Cách bật dữ liệu thật (`ssi`)
@@ -44,8 +44,15 @@ SQLite nằm ở `%LOCALAPPDATA%\z-stock\zstock.db` (đổi bằng `ZSTOCK_DB`).
 - Lỗi một mã không làm sập cả lượt; các mã khác vẫn được kiểm tra.
 - Khi cả SSI và VNDirect đều lỗi liên tiếp **3 lượt** (~15 phút trong giờ giao dịch 9:00–15:00): gửi **một** thông báo `--gap` (`"Z Stock mất nguồn giá"`), không báo lặp mỗi lượt.
 - Khi nguồn giá hoạt động trở lại: gửi **một** thông báo phục hồi (`"Z Stock đã lấy lại được giá"`). Trạng thái lưu bền ở `theo_doi_state.json` trong `data_dir()`. Ngoài giờ giao dịch không đếm lỗi, không báo.
-`scripts/cai_task_scheduler.ps1` cài Task Scheduler (5 phút một lần, 9:00–15:00, thứ Hai–thứ Sáu); bạn chạy tay.
-**Phụ thuộc Phần A:** `zdesk notify` thuộc repo ai-petserve, chưa có. Đến lúc đó tin xếp vào `notify_outbox.jsonl` và tự gửi lại ở lần chạy sau khi lệnh có mặt. Giới hạn 6 tin/giờ, gộp tin trùng và giờ yên lặng do Z Desk xử lý.
+`scripts/cai_task_scheduler.ps1` cài **2 tác vụ** (đều đặt `ZSTOCK_PROVIDER=ssi`; bạn tự chạy tay):
+1. `Z Stock theo doi gia`: cảnh báo giá thủ công 5 phút một lần, 9:00–15:00, thứ Hai–thứ Sáu.
+2. `Z Stock quy tac ky thuat`: khung quy tắc cắm-rút (`src/zstock/quy_tac.py`) chạy 3 lần/ngày lúc **11:00, 14:15, 15:10** (T2–T6) trên **2 danh sách do Owner tự quản** (nắm giữ & `theo_doi`). **Tắt hẳn quét VN100 theo lịch.**
+   - Mặc định **không bật quy tắc nào** (`quy_tac.json` rỗng).
+   - Chống spam theo quyết định của Owner: mỗi `(mã, loại_tín_hiệu)` chỉ báo khi tín hiệu **xuất hiện lại** (tắt → bật), lưu bền trong SQLite `trang_thai_quy_tac`.
+   - Lần chạy khi nến chưa đóng (ví dụ 11:00) gắn nhãn `"tạm thời (nến chưa đóng)"` và không khoá chống lặp.
+   - Mọi thông báo (cả Z Desk và Discord) đều kèm dòng `"Tín hiệu theo quy tắc, không phải khuyến nghị đầu tư."`.
+   - Nếu chạy bằng `ZSTOCK_PROVIDER=fake`, bộ theo dõi in và trả cảnh báo rõ ràng.
+**Phụ thuộc Phần A:** `zdesk notify` thuộc repo ai-petserve, chưa có. Đến lúc đó tin xếp vào `notify_outbox.jsonl` và tự gửi lại ở lần chạy sau khi lệnh có mặt. Giới hạn 6 tin/giờ **tính riêng cho từng kênh** (Z Desk và Discord).
 
 ### Gửi song song sang Discord (webhook)
 Mọi cảnh báo gửi qua `notify.gui()` (cả chạm ngưỡng giá lẫn `--gap` mất nguồn dữ liệu) sẽ được gửi **song song** tới một kênh Discord nếu bạn cấu hình webhook. Hai kênh độc lập hoàn toàn: kênh này lỗi không chặn kênh kia.

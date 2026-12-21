@@ -27,3 +27,7 @@ def discord_config_path() -> Path:
 
 def discord_outbox_path() -> Path:
     return data_dir() / "discord_outbox.jsonl"
+
+
+def quy_tac_config_path() -> Path:
+    return data_dir() / "quy_tac.json"

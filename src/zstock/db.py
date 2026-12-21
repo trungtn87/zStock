@@ -16,7 +16,22 @@ CREATE TABLE IF NOT EXISTS canh_bao (
   huong TEXT NOT NULL CHECK (huong IN ('tren','duoi')), gia REAL NOT NULL CHECK (gia > 0),
   dang_bat INTEGER NOT NULL DEFAULT 1, da_bao INTEGER NOT NULL DEFAULT 0,
   tao_luc TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS theo_doi (
+  ma TEXT PRIMARY KEY,
+  ngay_them TEXT NOT NULL DEFAULT (date('now','localtime')),
+  ghi_chu TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS trang_thai_quy_tac (
+  ma TEXT NOT NULL,
+  loai_tin_hieu TEXT NOT NULL,
+  dang_bat INTEGER NOT NULL DEFAULT 0,
+  cap_nhat_luc TEXT NOT NULL,
+  PRIMARY KEY (ma, loai_tin_hieu));
 """
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Migration an toàn cho DB đã có: tạo các bảng mới nếu thiếu."""
+    conn.executescript(SCHEMA)
 
 
 class _Conn(sqlite3.Connection):
@@ -32,7 +47,7 @@ class _Conn(sqlite3.Connection):
 def connect(path=None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path or db_path()), factory=_Conn)
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
 
 

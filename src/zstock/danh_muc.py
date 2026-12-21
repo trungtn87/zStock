@@ -106,13 +106,79 @@ def xoa_canh_bao(id: int) -> dict:
     return {"da_xoa": id}
 
 
+def _kiem_tra_ma_ton_tai(ma: str) -> dict:
+    """Xác minh mã tồn tại qua provider; báo lỗi rõ ràng bằng tiếng Việt nếu sai."""
+    from datetime import timedelta
+
+    prov = get_provider()
+    try:
+        if hasattr(prov, "gia_hien_tai"):
+            r = prov.gia_hien_tai(ma)
+            if not r or r.get("gia") is None or r["gia"] <= 0:
+                raise ValueError(f"Mã {ma} không có dữ liệu giá hợp lệ từ {prov.nguon}.")
+            return {"gia": r["gia"], "nguon": r.get("nguon", prov.nguon)}
+        hn = date.today()
+        bars = prov.lich_su(ma, hn - timedelta(days=30), hn)
+        if not bars:
+            raise ValueError(f"Mã {ma} không tồn tại hoặc không có lịch sử giá từ {prov.nguon}.")
+        return {"gia": bars[-1]["dong"], "nguon": prov.nguon}
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError(f"Không xác minh được mã {ma} qua {prov.nguon}: {e}") from e
+
+
+def xem_theo_doi() -> dict:
+    """Danh sách mã Owner đang theo dõi (chưa nhất thiết đã mua)."""
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT ma, ngay_them, ghi_chu FROM theo_doi ORDER BY ma"
+        ).fetchall()
+    return {"theo_doi": [dict(r) for r in rows], "so_ma": len(rows)}
+
+
+def them_theo_doi(ma: str, ghi_chu: str = "") -> dict:
+    """Thêm một mã vào danh sách theo dõi sau khi kiểm tra mã tồn tại qua nguồn giá."""
+    ma = chuan_hoa_ma(ma)
+    info = _kiem_tra_ma_ton_tai(ma)
+    ngay = date.today().isoformat()
+    note = str(ghi_chu or "").strip()
+    with db.connect() as conn:
+        existing = conn.execute("SELECT ma FROM theo_doi WHERE ma = ?", (ma,)).fetchone()
+        if existing:
+            raise ValueError(f"Mã {ma} đã có trong danh sách theo dõi.")
+        conn.execute(
+            "INSERT INTO theo_doi (ma, ngay_them, ghi_chu) VALUES (?, ?, ?)",
+            (ma, ngay, note),
+        )
+    return {
+        "ma": ma,
+        "ngay_them": ngay,
+        "ghi_chu": note,
+        "gia_kiem_tra": info["gia"],
+        "nguon": info["nguon"],
+    }
+
+
+def xoa_theo_doi(ma: str) -> dict:
+    """Xóa một mã khỏi danh sách theo dõi."""
+    ma = chuan_hoa_ma(ma)
+    with db.connect() as conn:
+        cur = conn.execute("DELETE FROM theo_doi WHERE ma = ?", (ma,))
+    if cur.rowcount == 0:
+        raise ValueError(f"Mã {ma} không có trong danh sách theo dõi.")
+    return {"da_xoa": ma}
+
+
 def build() -> FastMCP:
     mcp = FastMCP("z-stock-danh-muc")
-    for f in (xem_danh_muc, lai_lo, xem_canh_bao):
+    for f in (xem_danh_muc, lai_lo, xem_canh_bao, xem_theo_doi):
         mcp.tool(annotations=DOC)(f)
     mcp.tool(annotations=GHI)(ghi_giao_dich)
     mcp.tool(annotations=GHI)(dat_canh_bao)
     mcp.tool(annotations=XOA)(xoa_canh_bao)
+    mcp.tool(annotations=GHI)(them_theo_doi)
+    mcp.tool(annotations=XOA)(xoa_theo_doi)
     return mcp
 
 
