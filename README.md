@@ -8,7 +8,7 @@ MCP chứng khoán chạy trên PC cho Z Desk. Phần B của phiếu "MCP trên
 | Server | Công cụ | Ghi chú |
 |---|---|---|
 | `z-stock-thi-truong` | `gia_hien_tai`, `lich_su_gia`, `chi_bao`, `chi_so_tai_chinh`, `loc_vn100` | Công khai, chỉ đọc. Gemini dùng được. |
-| `z-stock-danh-muc` | `xem_danh_muc`, `lai_lo`, `xem_canh_bao` (đọc); `ghi_giao_dich`, `dat_canh_bao`, `xoa_canh_bao` (ghi) | Riêng tư, khai `private: true` (chỉ Claude). Công cụ ghi không mang `readOnlyHint` nên chờ bạn bấm Cho chạy. |
+| `z-stock-danh-muc` | `xem_danh_muc`, `lai_lo`, `xem_canh_bao` (đọc); `ghi_giao_dich`, `dat_canh_bao`, `xoa_canh_bao` (ghi) | Riêng tư, khai `private: true` (chỉ Claude). Ba công cụ ghi phải ghi tên vào `allowWriteTools` (đã có trong mẫu); AI gọi được nhưng chờ bạn bấm Cho chạy. |
 
 Khai vào `servers` của `zdesk.config.json`: xem `zdesk.servers.example.json`.
 
