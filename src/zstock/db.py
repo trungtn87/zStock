@@ -4,6 +4,7 @@ import math
 import sqlite3
 from collections import defaultdict
 from datetime import date, datetime
+from fractions import Fraction
 from pathlib import Path
 
 from .config import backup_dir, chien_luoc_config_path, db_path
@@ -44,6 +45,18 @@ CREATE TABLE IF NOT EXISTS vong_doi (
   moc_hoa_von REAL,
   tin_hieu_cuoi TEXT,
   cap_nhat_luc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS chia_co_phieu (
+  id INTEGER PRIMARY KEY, ma TEXT NOT NULL, loai TEXT NOT NULL,
+  ngay TEXT NOT NULL, ty_le TEXT NOT NULL, du_lieu TEXT NOT NULL,
+  trang_thai TEXT NOT NULL DEFAULT 'cho_xac_nhan'
+    CHECK (trang_thai IN ('cho_xac_nhan','da_ap_dung','bo_qua')),
+  da_bao INTEGER NOT NULL DEFAULT 0, canh_bao TEXT NOT NULL DEFAULT '',
+  quyet_dinh_luc TEXT, cap_nhat_luc TEXT NOT NULL,
+  UNIQUE (ma, loai, ngay));
+CREATE TABLE IF NOT EXISTS tra_chia_co_phieu (
+  ma TEXT PRIMARY KEY, tu TEXT NOT NULL, den TEXT NOT NULL,
+  tra_luc TEXT NOT NULL, thanh_cong INTEGER NOT NULL, loi TEXT NOT NULL,
+  thanh_cong_luc TEXT);
 """
 
 
@@ -69,13 +82,54 @@ def connect(path=None) -> sqlite3.Connection:
     return conn
 
 
-def replay(rows) -> dict[str, dict]:
+def da_ap_dung(conn):
+    return conn.execute(
+        "SELECT id, ma, ngay, ty_le FROM chia_co_phieu WHERE trang_thai='da_ap_dung'"
+    ).fetchall()
+
+
+def _chia_tung_phan(lots, ty_le, them, gia_von):
+    """Chia phần nguyên trước, ưu tiên phần dư lớn nhất, nếu bằng nhau ưu tiên phần cũ."""
+    chia = [divmod(l["so_luong"] * ty_le, 1) for l in lots]
+    du = them - sum(n for n, _ in chia)
+    uu_tien = set(sorted(range(len(lots)), key=lambda i: chia[i][1], reverse=True)[:du])
+    for i, lot in enumerate(lots):
+        cu = lot["so_luong"]
+        lot["so_luong"] += chia[i][0] + (i in uu_tien)
+        lot["gia_mua"] *= cu / lot["so_luong"]
+        lot["von"] = gia_von * lot["so_luong"]
+
+
+def theo_thu_tu(rows, chia, vi_the):
+    """Chỉ trả giao dịch thật. Điều chỉnh số đang giữ trước giao dịch đầu ngày GDKHQ."""
+    tong = defaultdict(Fraction)
+    for d in chia:
+        tong[d["ngay"], d["ma"]] += Fraction(str(d["ty_le"]))
+    cac_dot = sorted(tong, reverse=True)
+
+    def ap_dung_den(ngay):
+        while cac_dot and (ngay is None or cac_dot[-1][0] <= ngay):
+            key = cac_dot.pop()
+            p = vi_the.get(key[1])
+            if p and p["so_luong"]:
+                them = int(p["so_luong"] * tong[key])
+                p["so_luong"] += them
+                if them and "lots" in p:
+                    _chia_tung_phan(p["lots"], tong[key], them, p["von"] / p["so_luong"])
+
+    for r in sorted(rows, key=lambda r: (r["ngay"], r["id"])):
+        ap_dung_den(r["ngay"])
+        yield r
+    ap_dung_den(None)
+
+
+def replay(rows, chia=()) -> dict[str, dict]:
     """Phát lại giao dịch theo thứ tự ngày: giá vốn bình quân gia quyền, lãi lỗ đã chốt.
 
     Bỏ qua phí và thuế. Ném ValueError nếu bán quá số đang giữ.
     """
     pos = defaultdict(lambda: {"so_luong": 0, "von": 0.0, "da_chot": 0.0})
-    for r in sorted(rows, key=lambda r: (r["ngay"], r["id"])):
+    for r in theo_thu_tu(rows, chia, pos):
         p = pos[r["ma"]]
         if r["mua_ban"] == "mua":
             p["so_luong"] += r["so_luong"]
@@ -173,7 +227,7 @@ def _dong_bo_sau_thay_doi(
 
     cfg = vong_doi.doc_cau_hinh_chien_luoc() if chien_luoc_config_path().exists() else None
     rows = conn.execute("SELECT * FROM giao_dich").fetchall()
-    tat_ca = vong_doi.suy_ra_vong_doi(rows)
+    tat_ca = vong_doi.suy_ra_vong_doi(rows, da_ap_dung(conn))
     for ma in sorted(ma_lien_quan):
         if ma in tat_ca:
             vong_doi.cap_nhat_bang_vong_doi(
@@ -212,6 +266,7 @@ def sua_giao_dich(
     # Kiểm tra trước (chỉ đọc) để không tạo bản sao lưu thừa nếu giao dịch sai/xung đột.
     with connect(target_path) as rconn:
         rows = [dict(r) for r in rconn.execute("SELECT * FROM giao_dich").fetchall()]
+        chia = da_ap_dung(rconn)
     cu = next((r for r in rows if r["id"] == gd_id), None)
     if cu is None:
         raise ValueError(f"Không tìm thấy giao dịch #{gd_id}.")
@@ -229,7 +284,7 @@ def sua_giao_dich(
         for r in rows
     ]
     try:
-        replay(sau)
+        replay(sau, chia)
     except ValueError as e:
         raise ValueError(f"Không thể sửa giao dịch #{gd_id} vì gây xung đột: {e}") from e
 
@@ -256,7 +311,7 @@ def sua_giao_dich(
             for r in rows_tx
         ]
         try:
-            replay(sau_tx)
+            replay(sau_tx, da_ap_dung(conn))
         except ValueError as e:
             raise ValueError(f"Không thể sửa giao dịch #{gd_id} vì gây xung đột: {e}") from e
 
@@ -300,12 +355,13 @@ def xoa_giao_dich(
     # Kiểm tra trước (chỉ đọc) để không tạo bản sao lưu thừa nếu không hợp lệ/xung đột.
     with connect(target_path) as rconn:
         rows = [dict(r) for r in rconn.execute("SELECT * FROM giao_dich").fetchall()]
+        chia = da_ap_dung(rconn)
     cu = next((r for r in rows if r["id"] == gd_id), None)
     if cu is None:
         raise ValueError(f"Không tìm thấy giao dịch #{gd_id}.")
     sau = [r for r in rows if r["id"] != gd_id]
     try:
-        replay(sau)
+        replay(sau, chia)
     except ValueError as e:
         raise ValueError(f"Không thể xoá giao dịch #{gd_id} vì gây xung đột: {e}") from e
 
@@ -320,7 +376,7 @@ def xoa_giao_dich(
             raise ValueError(f"Không tìm thấy giao dịch #{gd_id}.")
         sau_tx = [r for r in rows_tx if r["id"] != gd_id]
         try:
-            replay(sau_tx)
+            replay(sau_tx, da_ap_dung(conn))
         except ValueError as e:
             raise ValueError(f"Không thể xoá giao dịch #{gd_id} vì gây xung đột: {e}") from e
 

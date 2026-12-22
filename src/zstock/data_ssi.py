@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime, time as dt_time, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
 
@@ -315,6 +316,58 @@ def phan_tich_tai_chinh_vietcap(payload: dict[str, Any]) -> dict:
     }
 
 
+def _doc_dot_chia(r, vietcap, ma, tu, den):
+    if not isinstance(r, dict) or r["ticker" if vietcap else "code"] != ma:
+        raise ValueError
+    if vietcap:
+        if r["eventCode"] != "ISS" or not isinstance(r["eventTitleVi"], str):
+            raise ValueError
+        ten = r["eventTitleVi"].casefold().removeprefix("phát hành cổ phiếu - ").strip()
+        if ten.startswith("cổ phiếu thưởng"):
+            loai = "thuong"
+        elif ten.startswith("trả cổ tức bằng cổ phiếu"):
+            loai = "co_tuc"
+        else:
+            return None
+        if r["exrightDate"] is None:
+            return None
+        ngay = datetime.fromisoformat(r["exrightDate"]).date()
+        so = r["exerciseRatio"]
+    else:
+        loai = {"STOCKDIV": "co_tuc", "KINDDIV": "thuong"}[r["type"]]
+        ngay = date.fromisoformat(r["effectiveDate"])
+        so = r["ratio"]
+    if type(so) not in (int, float) or not (0 < so < float("inf")):
+        raise ValueError
+    if tu <= ngay <= den:
+        ty_le = Decimal(str(so)) / (1 if vietcap else 100)
+        return (loai, ngay), format(ty_le.normalize(), "f")
+
+
+def _ghep_dot_chia(ma, vc, vn):
+    """Ghép một-một, dành cặp trùng ngày trước khi xét hai ngày gần nhau."""
+    cap = sorted((abs((a[1] - b[1]).days), a, b) for a in vc for b in vn if a[0] == b[0])
+    ghep = {}
+    da_ghep = set()
+    for cach, a, b in cap:
+        if cach <= 10 and a not in ghep and b not in da_ghep:
+            ghep[a] = b
+            da_ghep.add(b)
+    ds = []
+    for a in sorted(vc.keys() | (vn.keys() - da_ghep)):
+        b = ghep.get(a, a)
+        viet = dict(ngay=a[1].isoformat(), ty_le=vc[a]) if a in vc else None
+        vnd = dict(ngay=b[1].isoformat(), ty_le=vn[b]) if b in vn else None
+        if viet and vnd:
+            khop = a == b and abs(Decimal(vc[a]) - Decimal(vn[b])) <= Decimal("0.0005")
+            doi_chieu = "khop" if khop else "lech"
+        else:
+            doi_chieu = "vietcap" if viet else "vndirect"
+        ds.append(dict(ma=ma, loai=a[0], **(viet or vnd), vietcap=viet,
+                       vndirect=vnd, doi_chieu=doi_chieu))
+    return ds
+
+
 def _mac_dinh_fetch(url: str, timeout: float, headers: dict[str, str]) -> dict[str, Any]:
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -432,6 +485,70 @@ class SsiProvider:
         ) from loi_cuoi
 
     # --- Giao diện Provider (SSI chính → VNDirect dự phòng cho giá & lịch sử) ---
+    def _tra_chia(self, ma, tu, den, vietcap):
+        ds = {}
+        ten = "Vietcap" if vietcap else "VNDirect"
+        try:
+            for i in range(100):
+                if vietcap:
+                    url = ("https://iq.vietcap.com.vn/api/iq-insight-service/v1/events"
+                           f"?ticker={ma}&fromDate={tu:%Y%m%d}&toDate={den:%Y%m%d}"
+                           f"&eventCode=ISS&page={i}&size=50")
+                    self._cho_vietcap()
+                    payload = self._goi_json(ten, url)
+                    if payload["successful"] is not True:
+                        raise ValueError
+                    trang = payload["data"]
+                    rows = trang["content"]
+                else:
+                    url = ("https://api-finfo.vndirect.com.vn/v4/events"
+                           f"?q=code:{ma}~locale:VN~type:STOCKDIV,KINDDIV&sort=effectiveDate:desc&size=50")
+                    trang = self._goi_json(ten, url + (f"&page={i+1}" if i else ""))
+                    rows = trang["data"]
+                if not isinstance(rows, list):
+                    raise ValueError
+                if "last" in trang and type(trang["last"]) is not bool:
+                    raise ValueError
+                for key in ("totalPages", "totalElements"):
+                    if key in trang and (type(trang[key]) is not int or trang[key] < 0):
+                        raise ValueError
+                for row in rows:
+                    dot = _doc_dot_chia(row, vietcap, ma, tu, den)
+                    if dot:
+                        key, ty_le = dot
+                        if ds.setdefault(key, ty_le) != ty_le:
+                            raise ValueError
+                if "totalPages" in trang:
+                    con = i + 1 < trang["totalPages"]
+                elif "last" in trang:
+                    con = not trang["last"]
+                elif "totalElements" in trang:
+                    con = (i + 1) * 50 < trang["totalElements"]
+                else:
+                    con = len(rows) == 50
+                if not con:
+                    return ds
+                if not rows:
+                    raise ValueError
+        except (ValueError, TypeError, KeyError) as e:
+            raise ProviderError(f"Dữ liệu chia cổ phiếu của {ten} sai cấu trúc.") from e
+        raise ProviderError(f"Không đọc hết các trang chia cổ phiếu của {ten}.")
+
+    def su_kien_chia(self, ma: str, tu: date, den: date) -> dict:
+        """Trả tỷ lệ dạng chuỗi thập phân và lỗi từng nguồn, kể cả khi không có đợt nào."""
+        ma = ma.strip().upper()
+        loi = []
+        nguon = []
+        for vietcap in (True, False):
+            try:
+                nguon.append(self._tra_chia(ma, tu, den, vietcap))
+            except ProviderError as e:
+                loi.append(str(e))
+                nguon.append({})
+        if len(loi) == 2:
+            raise ProviderError(" | ".join(loi))
+        return {"su_kien": _ghep_dot_chia(ma, *nguon), "loi": " | ".join(loi)}
+
     def _lich_su_vndirect(self, ma_chuan: str, tu: date, den: date) -> list[dict]:
         tu_ts = int(datetime.combine(tu, dt_time.min, tzinfo=timezone.utc).timestamp())
         den_ts = int(datetime.combine(den, dt_time.max, tzinfo=timezone.utc).timestamp())

@@ -4,11 +4,12 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from . import notify
+from . import chia_co_phieu as chia, notify
 
 NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
     ("/", "danh_muc", "Danh mục"),
     ("/vong-doi", "vong_doi", "Vòng đời"),
+    ("/chia-co-phieu", "chia_co_phieu", "Chia cổ phiếu"),
     ("/giao-dich", "giao_dich", "Giao dịch"),
     ("/theo-doi", "theo_doi", "Theo dõi"),
     ("/canh-bao", "canh_bao", "Cảnh báo giá"),
@@ -55,6 +56,7 @@ a:hover { text-decoration: underline; }
   min-height: 100vh;
 }
 .sidebar {
+  overflow-y: auto;
   width: 232px;
   flex-shrink: 0;
   background: #10192b;
@@ -326,6 +328,19 @@ tbody tr:hover { background: #f9fbff; }
 .btn-toggle-on { background: var(--pos); color: #ffffff; }
 .btn-toggle-off { background: #475569; color: #ffffff; }
 .inline-form { display: inline; margin: 0; }
+.dot-chia { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dot-chia .btn { white-space: normal; }
+.dot-chia .check-row { flex-wrap: wrap; gap: 8px 24px; }
+.dot-chia label { cursor: pointer; }
+.dot-chia input { accent-color: var(--primary); }
+@media (max-width: 720px) {
+  .layout:has(.dot-chia) { display: block; }
+  .layout:has(.dot-chia) .sidebar { position: static; width: 100%; height: auto; padding: 8px; }
+  .layout:has(.dot-chia) .nav { flex-direction: row; overflow-x: auto; white-space: nowrap; }
+  .layout:has(.dot-chia) .brand { display: none; }
+  .layout:has(.dot-chia) .sidebar-foot { margin: 0; padding: 4px 12px; }
+  .layout:has(.dot-chia) .content, .layout:has(.dot-chia) .topbar { padding: 12px; }
+}
 .vd-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -527,6 +542,96 @@ def render_page(
 </html>"""
 
 
+def _nhac_chia(data):
+    ds = data.get("chia_cho")
+    if not ds:
+        return ""
+    ma = ", ".join(sorted({d["ma"] for d in ds}))
+    return (f'<div class="banner banner-warn"><strong>{len(ds)} đợt chia chờ xác nhận</strong> '
+            f'({_e(ma)}). Tạm dừng tín hiệu vòng đời cho các mã này. '
+            '<a href="/chia-co-phieu">Xem và xác nhận</a></div>')
+
+
+def _dot_chia(d, token):
+    cho = bool(d["hop_le"])
+    da_chon = d["trang_thai"] != "cho_xac_nhan"
+    trang_thai = {"da_ap_dung": "Đã áp dụng", "bo_qua": "Đã bỏ qua",
+                  "cho_xac_nhan": "Chờ xác nhận" if cho else "Sắp tới"}[d["trang_thai"]]
+    doi_chieu = "LỆCH" if d["lech"] else "Khớp" if len(d["nguon"]) == 2 else "Chỉ một nguồn"
+    mau = "badge-on" if doi_chieu == "Khớp" else "badge-warn"
+    html = [f"""
+<form class="card dot-chia" method="post" action="/chia-co-phieu">
+  {_csrf_input(token)}
+  <input type="hidden" name="id" value="{d['id']}">
+  <input type="hidden" name="phien_ban" value="{_e(d['cap_nhat_luc'])}">
+  <div class="card-header">
+    <h2 class="card-title">{_e(d['ma'])} · {chia.LOAI[d['loai']]} · {trang_thai}</h2>
+    <span class="badge {mau}">{doi_chieu}</span>
+  </div>"""]
+    if d["canh_bao"]:
+        html.append(f'<div class="banner banner-warn">{_e(d["canh_bao"])}</div>')
+
+    def thay_doi(k):
+        so = d["xem_truoc"][k]
+        if not so:
+            return '<span class="muted">Không giữ cổ phiếu trước ngày này.</span>'
+        (sl, gv), (sl_moi, gv_moi) = so
+        return (f'<span>Số lượng <strong>{sl:,} → {sl_moi:,}</strong></span>'
+                f'<span>Giá vốn BQ <strong>{_fmt_gia(gv)} → {_fmt_gia(gv_moi)}</strong> đ/cp</span>')
+
+    if d["lech"] and cho:
+        html.append("<strong>Chọn nguồn để áp dụng</strong>")
+    for k, so in d["nguon"].items():
+        ten = f'{chia.NGUON[k]} · {_e(so["ngay"])} · {chia.phan_tram(so["ty_le"])}'
+        if k == d["nguon_cu"]:
+            ten += " (dữ liệu lần trước, nguồn đang lỗi)"
+        if d["lech"] and cho:
+            if k in d["hop_le"]:
+                ten = f'<label><input type="radio" name="nguon" value="{k}" required> {ten}</label>'
+            else:
+                ten += " (chưa đủ điều kiện)"
+        so_lieu = thay_doi(k) if k in d["xem_truoc"] else ""
+        html.append(f'<div class="check-row">{ten}{so_lieu}</div>')
+    if "" in d["xem_truoc"]:
+        nhan = "Đã dùng" if d["trang_thai"] == "da_ap_dung" else "Nếu áp dụng"
+        html.append(f'<div class="check-row"><strong>{nhan} {chia.phan_tram(d["ty_le"])} '
+                    f'ngày {_e(d["ngay"])}</strong>{thay_doi("")}</div>')
+    if cho:
+        html.append("""
+  <div class="form-actions">
+    <button class="btn btn-primary" name="thao_tac" value="ap_dung">Áp dụng</button>
+    <button class="btn btn-secondary" name="thao_tac" value="bo_qua" formnovalidate>Số tôi nhập đã gồm đợt này</button>
+  </div>""")
+    elif da_chon:
+        html.append('<button class="btn btn-secondary" name="thao_tac" value="hoan_tac">Hoàn tác</button>')
+    return "".join(html) + "</form>"
+
+
+def render_chia_co_phieu(data, csrf_token):
+    if data["co_tra"]:
+        nut = (f'<form method="post" action="/chia-co-phieu">{_csrf_input(csrf_token)}'
+               '<button class="btn btn-primary" name="thao_tac" value="kiem_tra">Kiểm tra ngay</button></form>')
+    else:
+        nut = '<span class="muted">Đặt ZSTOCK_PROVIDER=ssi để tra cứu.</span>'
+    lich = []
+    for ma, r in sorted(data["lich"].items()):
+        ket_qua = "Đã tra" if r["thanh_cong"] else "Chưa tra được"
+        lich.append(f'<p><strong>{_e(ma)}</strong> · {_e(r["tra_luc"].replace("T", " "))} · '
+                    f'{ket_qua} từ {_e(r["tu"])} đến {_e(r["den"])}. {_e(r["loi"])}</p>')
+    ds = "".join(_dot_chia(d, csrf_token) for d in data["cac_dot"])
+    return f"""
+<div class="card-header">
+  <div>Đối chiếu Vietcap và VNDirect cho các mã đang giữ.</div>{nut}
+</div>
+<p>Số lượng và giá vốn tính tại đầu ngày giao dịch không hưởng quyền (GDKHQ).
+Mua đúng ngày này không được hưởng. Áp dụng sẽ giữ nguyên lịch sử giao dịch và ngưỡng cảnh báo giá.</p>
+{ds or '<div class="card empty">Chưa có đợt chia nào để hiển thị.</div>'}
+<details class="card dot-chia" {'open' if any(r['loi'] for r in data['lich'].values()) else ''}>
+  <summary>Lần kiểm tra gần nhất theo mã</summary>
+  {''.join(lich) or '<p>Chưa kiểm tra mã nào.</p>'}
+</details>"""
+
+
 def render_danh_muc(data: dict[str, Any]) -> str:
     vi_the = data["vi_the"]
     tong_gia_tri = data["tong_gia_tri"]
@@ -577,6 +682,7 @@ def render_danh_muc(data: dict[str, Any]) -> str:
         )
 
     return f"""
+{_nhac_chia(data)}
 {err_note}
 <div class="cards">
   <div class="card">
@@ -731,7 +837,7 @@ def render_vong_doi(data: dict[str, Any]) -> str:
             f'<tbody>{"".join(c_rows)}</tbody></table></div></div>'
         )
 
-    return top_note + "".join(blocks) + closed_html
+    return _nhac_chia(data) + top_note + "".join(blocks) + closed_html
 
 
 def render_giao_dich(data: dict[str, Any], csrf_token: str) -> str:

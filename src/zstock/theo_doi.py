@@ -13,7 +13,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import db, notify, quy_tac, vong_doi
+from . import chia_co_phieu, db, notify, quy_tac, vong_doi
 from .config import data_dir
 from .data import get_provider
 
@@ -132,6 +132,9 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
 
     tin_vong_doi: list[quy_tac.TinHieu] = []
     loi_quy_tac: list[str] = []
+    chua_kiem_tra = []
+    prov = get_provider()
+    co_tra = callable(getattr(prov, "su_kien_chia", None))
 
     with db.connect() as conn:
         for cb in conn.execute("SELECT * FROM canh_bao WHERE dang_bat = 1").fetchall():
@@ -153,10 +156,31 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                 da_bao += 1
             elif not cham and cb["da_bao"]:
                 conn.execute("UPDATE canh_bao SET da_bao = 0 WHERE id = ?", (cb["id"],))
+            conn.commit()
 
         if qt_vong_doi is not None:
+            if co_tra:
+                chia_co_phieu.kiem_tra(prov, now, tu_dong=True)
+            lich = chia_co_phieu.nhat_ky(conn)
             rows_gd = conn.execute("SELECT * FROM giao_dich").fetchall()
-            tat_ca_vd = vong_doi.suy_ra_vong_doi(rows_gd)
+            tat_ca_vd = vong_doi.suy_ra_vong_doi(rows_gd, db.da_ap_dung(conn))
+            cho = chia_co_phieu.cho_xac_nhan(conn, now.date(), tat_ca_vd)
+            tam_hoan = {d["ma"] for d in cho}
+            for d in cho:
+                if d["da_bao"]:
+                    continue
+                # Nhận quyền báo trước khi gửi, kể cả khi hai lượt chạy trùng nhau.
+                nhan = conn.execute("""UPDATE chia_co_phieu SET da_bao=1
+                    WHERE id=? AND da_bao=0 AND trang_thai='cho_xac_nhan'""", (d["id"],))
+                conn.commit()
+                if nhan.rowcount:
+                    so = d[d["hop_le"][0]]
+                    notify.gui(
+                        f"{d['ma']} · {chia_co_phieu.LOAI[d['loai']]}",
+                        f"{chia_co_phieu.phan_tram(so['ty_le'])}, ngày GDKHQ {so['ngay']}. "
+                        "Vào web Z Stock → Chia cổ phiếu để xác nhận.", now=now,
+                    )
+                    da_bao += 1
             for ma, info in sorted(tat_ca_vd.items()):
                 if info["so_luong"] <= 0:
                     # Vòng đời đã đóng qua giao dịch do Owner nhập -> cập nhật bảng trạng thái.
@@ -167,6 +191,10 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                         if quy_tac.doc_trang_thai_tin_hieu(conn, ma, loai_k):
                             quy_tac.ghi_trang_thai_tin_hieu(conn, ma, loai_k, False, now)
                     continue
+                if ma in tam_hoan or (co_tra and ma not in lich):
+                    continue
+                # Không giữ khoá ghi của mã trước trong lúc chờ nguồn giá.
+                conn.commit()
                 try:
                     gia, _nguon = _lay_gia_mot_lan(ma)
                 except Exception:
@@ -198,6 +226,10 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                 tin_ds, loi_ma = quy_tac.danh_gia_va_loc(conn, dl, [qt_vong_doi], now)
                 loi_quy_tac.extend(loi_ma)
                 if tin_ds:
+                    if co_tra and not lich[ma]["thanh_cong"]:
+                        lan_cuoi = lich[ma]["thanh_cong_luc"]
+                        if not lan_cuoi or now - datetime.fromisoformat(lan_cuoi) > timedelta(days=3):
+                            chua_kiem_tra.append(ma)
                     tin_vong_doi.extend(tin_ds)
                     vong_doi.cap_nhat_bang_vong_doi(
                         conn, ma, info, qt_vong_doi.cfg, now,
@@ -211,6 +243,10 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
 
     if tin_vong_doi:
         tieu_de, nd_zdesk, nd_discord, gap = vong_doi.dinh_dang_tom_tat(tin_vong_doi)
+        if chua_kiem_tra:
+            nhac = f"{', '.join(chua_kiem_tra)} chưa kiểm tra được chia cổ phiếu. "
+            nd_zdesk = nhac + nd_zdesk
+            nd_discord = nhac + nd_discord
         notify.gui(tieu_de, nd_zdesk, gap=gap, noi_dung_discord=nd_discord, now=now)
         da_bao += 1
 
@@ -246,7 +282,6 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
         state["dung_du_phong"] = dung_du_phong > 0
         _ghi_trang_thai(state)
 
-    prov = get_provider()
     canh_bao_nguon = _canh_bao_neu_fake(prov)
 
     return {
@@ -270,7 +305,7 @@ def _lay_danh_sach_muc_tieu(conn) -> list[tuple[str, str, float | None, int]]:
     muc_tieu: list[tuple[str, str, float | None, int]] = []
     da_co_nam_giu: set[str] = set()
     rows_gd = conn.execute("SELECT * FROM giao_dich").fetchall()
-    for ma, p in sorted(db.replay(rows_gd).items()):
+    for ma, p in sorted(db.replay(rows_gd, db.da_ap_dung(conn)).items()):
         if p["so_luong"] > 0:
             da_co_nam_giu.add(ma)
             muc_tieu.append((ma, "nam_giu", p["von"] / p["so_luong"], p["so_luong"]))
