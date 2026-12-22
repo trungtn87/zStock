@@ -809,6 +809,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/":
             data = _tai_du_lieu_danh_muc(prov)
+            data["cho_gui"] = notify.dem_cho_gui()
             self._render(
                 title="Danh mục nắm giữ",
                 active_nav="danh_muc",

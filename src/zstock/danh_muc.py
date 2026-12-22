@@ -1,4 +1,4 @@
-"""Server MCP `z-stock-danh-muc`: dữ liệu tiền riêng tư. Khai `private: true` trong Z Desk.
+"""Quản lý danh mục cá nhân, danh sách theo dõi và cảnh báo giá.
 
 Luật cứng: không đặt lệnh mua bán, không nối tài khoản chứng khoán, không chuyển tiền.
 `ghi_giao_dich` chỉ GHI LẠI giao dịch do chủ tự nhập.
@@ -7,16 +7,9 @@ from __future__ import annotations
 
 from datetime import date
 
-from mcp.server.fastmcp import FastMCP
-from mcp.types import ToolAnnotations
-
 from . import chia_co_phieu, db, vong_doi
 from .config import chien_luoc_config_path
 from .data import chuan_hoa_ma, get_provider
-
-DOC = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
-GHI = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
-XOA = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 
 
 def _gia(ma: str) -> float:
@@ -108,7 +101,7 @@ def ghi_giao_dich(ma: str, mua_ban: str, so_luong: int, gia: float, ngay: str | 
 
 
 def dat_canh_bao(ma: str, huong: str, gia: float) -> dict:
-    """Báo qua điện thoại khi giá chạm ngưỡng. huong: 'tren' (giá >= ngưỡng) hoặc 'duoi' (giá <= ngưỡng)."""
+    """Báo khi giá chạm ngưỡng. huong: 'tren' (giá >= ngưỡng) hoặc 'duoi' (giá <= ngưỡng)."""
     ma = chuan_hoa_ma(ma)
     if huong not in ("tren", "duoi"):
         raise ValueError("huong phải là 'tren' hoặc 'duoi'")
@@ -190,23 +183,3 @@ def xoa_theo_doi(ma: str) -> dict:
     if cur.rowcount == 0:
         raise ValueError(f"Mã {ma} không có trong danh sách theo dõi.")
     return {"da_xoa": ma}
-
-
-def build() -> FastMCP:
-    mcp = FastMCP("z-stock-danh-muc")
-    for f in (xem_danh_muc, lai_lo, xem_canh_bao, xem_theo_doi):
-        mcp.tool(annotations=DOC)(f)
-    mcp.tool(annotations=GHI)(ghi_giao_dich)
-    mcp.tool(annotations=GHI)(dat_canh_bao)
-    mcp.tool(annotations=XOA)(xoa_canh_bao)
-    mcp.tool(annotations=GHI)(them_theo_doi)
-    mcp.tool(annotations=XOA)(xoa_theo_doi)
-    return mcp
-
-
-def main() -> None:
-    build().run(transport="stdio")
-
-
-if __name__ == "__main__":
-    main()

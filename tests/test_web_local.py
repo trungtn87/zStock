@@ -645,28 +645,31 @@ def test_chien_luoc_mac_dinh_tat_luu_va_giu_quy_tac_khac(web_srv):
 
 def test_thong_bao_nhat_ky_khong_lo_bi_mat_va_nguon_du_lieu(web_srv, monkeypatch):
     monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
-    monkeypatch.setattr(notify, "_goi", lambda tin: True)
     monkeypatch.setattr(notify, "_gui_discord_mot", lambda tin, url: True)
 
     t0 = datetime.now() - timedelta(minutes=5)
     notify.gui(
         "FPT chạm 105,000",
-        "Nội dung bí mật 345 cổ phiếu",
+        f"Nội dung bí mật 345 cổ phiếu\nTổng vốn 34,500,000\nGiá 105,000 <script>alert(1)</script> {FAKE_WEBHOOK}",
         gap=False,
         now=t0,
     )
 
-    # notify_log.jsonl KHÔNG lưu nội dung hay URL webhook
+    # Nhật ký lưu phần an toàn, giao diện phải escape HTML.
     raw_log = config.notify_log_path().read_text(encoding="utf-8")
     assert "FPT chạm 105,000" in raw_log
     assert "Nội dung bí mật" not in raw_log
     assert "345 cổ phiếu" not in raw_log
+    assert "34,500,000" not in raw_log and "Giá 105,000" in raw_log
+    assert "<script>" not in raw_log
     assert "SUPER_SECRET_TOKEN" not in raw_log
     assert FAKE_WEBHOOK not in raw_log
 
     st_tb, _, body_tb = _req(web_srv, "GET", "/thong-bao")
     assert st_tb == 200
     assert "FPT chạm 105,000" in body_tb
+    assert "Giá 105,000 &lt;script&gt;alert(1)&lt;/script&gt;" in body_tb
+    assert "<script>" not in body_tb and "345 cổ phiếu" not in body_tb and "34,500,000" not in body_tb
     assert "1 / 6" in body_tb
     assert "Discord: Đã cấu hình" in body_tb
     assert "SUPER_SECRET_TOKEN" not in body_tb
@@ -768,7 +771,7 @@ def test_sua_giao_dich_hop_le_sao_luu_va_tinh_lai_vong_doi(web_srv, monkeypatch)
 
     assert gui_calls == []
     assert not config.notify_log_path().exists()
-    assert not config.outbox_path().exists()
+    assert not config.discord_outbox_path().exists()
 
     # Bản sao lưu chứa đúng giá TRƯỚC khi sửa (100,000)
     backups = _lay_backups()
@@ -913,18 +916,37 @@ def test_xoa_hoac_sua_gay_ban_qua_bi_tu_choi_va_giu_nguyen_db(web_srv):
     assert _lay_backups() == []
 
 
-def test_gioi_han_so_ban_sao_luu_va_khong_them_cong_cu_mcp():
-    import asyncio
-
+def test_gioi_han_so_ban_sao_luu():
     g1 = danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
     for i in range(5):
         db.sua_giao_dich(g1["id"], "FPT", "mua", 100, 100_000 + i * 1000, "2026-01-02", giu_sao_luu=3)
     backups = _lay_backups()
     assert len(backups) == 3
 
-    tools = {t.name for t in asyncio.run(danh_muc.build().list_tools())}
-    assert tools == {
-        "xem_danh_muc", "lai_lo", "xem_canh_bao", "xem_theo_doi",
-        "ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao",
-        "them_theo_doi", "xoa_theo_doi",
-    }
+
+def test_nhac_tin_chua_gui_trong_24_gio_va_het_nhac_khi_gui_lai(web_srv, monkeypatch):
+    now = datetime.now()
+    nhac = "cảnh báo chưa gửi"
+    notify.gui("Tin cũ", "Giá hôm qua", now=now - timedelta(hours=25))
+    assert nhac not in _req(web_srv, "GET", "/")[2]
+    notify.gui("FPT <b>", "Giá mới & ngưỡng", now=now - timedelta(minutes=5))
+    home = _req(web_srv, "GET", "/")[2]
+    assert re.search(r'1 cảnh báo chưa gửi.*?href="/thong-bao"', home)
+    log = _req(web_srv, "GET", "/thong-bao")[2]
+    assert "chưa gửi (chưa cấu hình Discord)" in log
+    assert "FPT &lt;b&gt;" in log and "Giá mới &amp; ngưỡng" in log
+    monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
+    monkeypatch.setattr(notify, "_gui_discord_mot", lambda tin, url: True)
+    assert notify.gui_lai(now) == 1
+    assert nhac not in _req(web_srv, "GET", "/")[2]
+    log = _req(web_srv, "GET", "/thong-bao")[2]
+    assert "quá hạn, không gửi" in log and "Gửi lại" in log
+
+
+def test_thong_bao_cu_thieu_noi_dung_va_dong_hong(web_srv):
+    dong_cu = {"tieu_de": f"FPT <i> {FAKE_WEBHOOK}", "discord": True, "zdesk": False}
+    config.notify_log_path().write_text(json.dumps(dong_cu) + '\nnull\n{"tieu_de":1}\n{', encoding="utf-8")
+    config.rate_limit_path().write_text('{"discord": null}', encoding="utf-8")
+    st, _, body = _req(web_srv, "GET", "/thong-bao")
+    assert st == 200 and "FPT &lt;i&gt;" in body and "đã gửi" in body and "0 / 6" in body
+    assert "SUPER_SECRET_TOKEN" not in body and "zdesk" not in body.lower()

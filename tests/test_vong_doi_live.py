@@ -55,13 +55,6 @@ def _bat_quy_tac(params: dict | None = None, ghi_quy_tac_json: bool = True) -> N
 
 
 def _doc_outbox() -> list[dict]:
-    p = notify.outbox_path()
-    if not p.exists():
-        return []
-    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
-
-
-def _doc_discord_outbox() -> list[dict]:
     p = config.discord_outbox_path()
     if not p.exists():
         return []
@@ -343,13 +336,13 @@ def test_moc_neu_mua_them_tinh_theo_von_binh_quan_moi(dang_giu, mua_them, hoa_vo
         gia_von_tb=100_000, so_luong=dang_giu, nen_chua_dong=False, so_phan=1,
     ))
     assert tin.loai == vong_doi.LOAI_MUA_THEM
-    for msg in (tin.noi_dung, tin.noi_dung_discord):
-        assert "vốn BQ 100,000 (-10.36% sau phí/thuế)" in msg
-        assert f"Hoà vốn: {hoa_von}" in msg and f"Chốt +10%: {chot}" in msg
-        assert "nếu mua thêm ở giá 90,000" in msg.lower()
-        assert " cp" not in msg.lower() and "cổ phiếu" not in msg.lower()
-        assert f"{dang_giu * 100_000:,}" not in msg
-        assert f"{dang_giu * 100_000 + mua_them * 90_000:,}" not in msg
+    msg = tin.noi_dung
+    assert "vốn BQ 100,000 (-10.36% sau phí/thuế)" in msg
+    assert f"Hoà vốn: {hoa_von}" in msg and f"Chốt +10%: {chot}" in msg
+    assert "nếu mua thêm ở giá 90,000" in msg.lower()
+    assert " cp" not in msg.lower() and "cổ phiếu" not in msg.lower()
+    assert f"{dang_giu * 100_000:,}" not in msg
+    assert f"{dang_giu * 100_000 + mua_them * 90_000:,}" not in msg
 
 
 def test_so_luong_moi_phan_khong_hop_le_thi_khong_chay(monkeypatch, caplog):
@@ -379,7 +372,7 @@ def test_chot_ngay_khi_tang_du_10_pct_sau_phi_thue(monkeypatch):
     tins = _doc_outbox()
     assert len(tins) == 1
     assert "CHỐT HẾT" in tins[0]["tieu_de"]
-    assert notify.DISCLAIMER in tins[0]["noi_dung"]
+    assert notify._dinh_dang_discord(tins[0]).endswith(notify.DISCLAIMER)
 
 
 def test_mua_them_roi_hoa_von_roi_chot(monkeypatch):
@@ -548,11 +541,12 @@ def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch, gia_fpt):
     assert r["da_bao_vong_doi"] == 2
     assert r["da_bao"] == 1  # GỘP thành MỘT tin tóm tắt duy nhất
 
-    # Z Desk có 1 tin gộp kèm disclaimer
-    zd = _doc_outbox()
-    assert len(zd) == 1
-    assert "2 mã" in zd[0]["tieu_de"]
-    assert notify.DISCLAIMER in zd[0]["noi_dung"]
+    assert _doc_outbox() == []
+    log, = notify.doc_nhat_ky()
+    assert "2 mã" in log["tieu_de"]
+    assert log["noi_dung"] in sent_discord[0]
+    assert "345" not in log["noi_dung"] and "789" not in log["noi_dung"]
+    assert "34,500,000" not in log["noi_dung"] and "19,725,000" not in log["noi_dung"]
 
     # Discord có 1 tin gộp, KHÔNG chứa số lượng cp hay tổng vốn, CÓ disclaimer
     assert len(sent_discord) == 1
@@ -569,47 +563,29 @@ def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch, gia_fpt):
     assert notify.DISCLAIMER in msg
 
 
-def test_tran_6_tin_moi_gio_tinh_rieng_tung_kenh(monkeypatch):
+def test_tran_6_tin_moi_gio_ke_ca_gui_lai(monkeypatch):
     monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
-    zd_sent = 0
-    dc_sent = 0
-
-    def fake_zdesk(tin):
-        nonlocal zd_sent
-        zd_sent += 1
-        return True
+    sent = []
 
     def fake_urlopen(req, timeout=None):
-        nonlocal dc_sent
-        dc_sent += 1
+        sent.append(json.loads(req.data)["content"])
         return _FakeResp()
 
-    monkeypatch.setattr(notify, "_goi", fake_zdesk)
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-
-    t0 = datetime(2026, 12, 22, 10, 0, 0)
-    # Gửi 6 tin trong vòng 10 phút -> cả 2 kênh đều gửi đủ 6
+    t0 = datetime(2026, 12, 22, 10)
     for i in range(6):
         res = notify.gui(f"Tin {i}", f"Nội dung {i}", now=t0 + timedelta(minutes=i))
-        assert res == {"zdesk": True, "discord": True}
-    assert zd_sent == 6 and dc_sent == 6
-
-    # Tin thứ 7 trong cùng giờ -> cả 2 kênh đều bị trần chặn, xếp vào outbox
-    res7 = notify.gui("Tin 7", "Nội dung 7", now=t0 + timedelta(minutes=20))
-    assert res7 == {"zdesk": False, "discord": False}
-    assert zd_sent == 6 and dc_sent == 6
-    assert len(_doc_outbox()) == 1 and len(_doc_discord_outbox()) == 1
-
-    # Kênh độc lập: nếu Discord chưa chạm trần (giả lập xoá lịch sử Discord) thì Discord vẫn gửi!
-    rl = json.loads(config.rate_limit_path().read_text(encoding="utf-8"))
-    rl["discord"] = []
-    config.rate_limit_path().write_text(json.dumps(rl), encoding="utf-8")
-    res8 = notify.gui("Tin 8", "Nội dung 8", now=t0 + timedelta(minutes=21))
-    assert res8 == {"zdesk": False, "discord": True}
-    assert zd_sent == 6 and dc_sent == 7
-
-    # Sau hơn 1 giờ -> gui_lai() xả được outbox
-    assert notify.gui_lai(now=t0 + timedelta(minutes=61)) >= 2
+        assert res == {"discord": True}
+    assert len(sent) == 6
+    for i in (7, 8):
+        res = notify.gui(f"Tin {i}", f"Nội dung {i}", now=t0 + timedelta(minutes=20))
+        assert res == {"discord": False}
+    assert notify.gui_lai(t0 + timedelta(minutes=59)) == 0
+    assert len(sent) == 6 and len(_doc_outbox()) == 2
+    assert notify.gui_lai(t0 + timedelta(minutes=60)) == 1
+    assert len(sent) == 7 and "Tin 7" in sent[-1] and "10:20:00" in sent[-1]
+    assert notify.gui_lai(t0 + timedelta(minutes=61)) == 1
+    assert len(sent) == 8 and "Tin 8" in sent[-1] and _doc_outbox() == []
 
 
 def test_khop_live_va_backtest_tren_kich_ban_gia_co_dinh():
@@ -742,12 +718,11 @@ def test_mua_them_bb_dung_von_sau_mua_va_giu_bb_tren(monkeypatch):
     monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
     monkeypatch.setattr(notify, "_gui_discord_mot", lambda tin, url: False)
     assert theo_doi.chay(datetime(2026, 12, 22, 10))["da_bao_vong_doi"] == 1
-    zd, = _doc_outbox()
-    assert len(zd["noi_dung"]) <= 300 and notify.DISCLAIMER in zd["noi_dung"]
-    assert "MUA THÊM" in zd["tieu_de"]
-    dc, = _doc_discord_outbox()
+    dc, = _doc_outbox()
+    assert "MUA THÊM" in dc["tieu_de"]
+    assert notify._dinh_dang_discord(dc).endswith(notify.DISCLAIMER)
     # Vốn sau mua = 95.000. BB 98.315 nằm giữa mức lãi tối thiểu cũ và mới.
-    for msg in (zd["noi_dung"], dc["noi_dung"]):
+    for msg in (notify.doc_nhat_ky()[0]["noi_dung"], dc["noi_dung"]):
         assert "vốn BQ 100,000" in msg and "BB trên 98,315" in msg and "RSI 0.0" in msg
         assert "Hoà vốn: 95,381" in msg and "Chốt BB(20,2)/trần +25%: 98,315" in msg
         assert "100 cp" not in msg and "10,000,000" not in msg and "19,000,000" not in msg
@@ -774,7 +749,7 @@ def test_loi_lich_su_khong_giu_khoa_ghi_va_van_canh_ma_khac(monkeypatch):
     assert kq["loi_quy_tac"] == ["FPT/lich_su: RuntimeError: thiếu nến"]
     assert kq["loi_ma"] == 0 and kq["da_bao_vong_doi"] == 2
     tin, = _doc_outbox()
-    assert "FPT:CHỐT HẾT" in tin["noi_dung"] and "HPG:MUA THÊM" in tin["noi_dung"]
+    assert "FPT [CHỐT HẾT]" in tin["noi_dung"] and "HPG [MUA THÊM]" in tin["noi_dung"]
 
 
 def test_bollinger_chi_bao_va_chuan_hoa():
@@ -834,7 +809,7 @@ def test_bb_rsi30_mac_dinh_va_chay_live(monkeypatch):
     monkeypatch.setattr(theo_doi, "get_provider", lambda: _HistPriceProv({"FPT": 93_000.0}, {"FPT": bars_down}))
     r_buy = theo_doi.chay(now)
     assert r_buy["da_bao_vong_doi"] == 1
-    assert "MUA THÊM" in _doc_outbox()[-1]["tieu_de"]
+    assert "MUA THÊM" in sent_discord[-1]
     assert "RSI" in sent_discord[-1]
     assert "300" not in sent_discord[-1]  # không lộ số lượng cp lên Discord
 
@@ -845,15 +820,15 @@ def test_bb_rsi30_mac_dinh_va_chay_live(monkeypatch):
     monkeypatch.setattr(theo_doi, "get_provider", lambda: _HistPriceProv({"FPT": 104_000.0}, {"FPT": bars_tight}))
     r_tp = theo_doi.chay(now)
     assert r_tp["da_bao_vong_doi"] == 1
-    assert "CHỐT HẾT" in _doc_outbox()[-1]["tieu_de"]
-    assert "BB trên" in _doc_outbox()[-1]["noi_dung"]
+    assert "CHỐT HẾT" in sent_discord[-1]
+    assert "BB trên" in sent_discord[-1]
 
     # 4. Trần bảo vệ +25% vẫn chốt ngay cả khi thiếu lịch sử nến
     with db.connect() as conn:
         vong_doi.reset_tin_hieu_vong_doi(conn, "FPT", now)
     monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 127_000.0}))
     assert theo_doi.chay(now)["da_bao_vong_doi"] == 1
-    assert "CHỐT HẾT" in _doc_outbox()[-1]["tieu_de"]
+    assert "CHỐT HẾT" in sent_discord[-1]
 
 
 def test_bb_add15_va_decay_ngay_phien():

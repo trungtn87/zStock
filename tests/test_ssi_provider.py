@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from zstock import data, thi_truong
+from zstock import data
 from zstock.data_ssi import (
     NGUON_SSI,
     NGUON_VNDIRECT_DU_PHONG,
@@ -392,7 +392,7 @@ def test_vietcap_rate_limit_10_giay(tmp_path):
     assert slept[0] == pytest.approx(VIETCAP_MIN_INTERVAL - 3.0)
 
 
-# --- 5. Tích hợp với get_provider() và MCP tool ---
+# --- 5. Tích hợp với get_provider() và dữ liệu ghi sẵn ---
 
 
 def test_mac_dinh_van_la_fake_va_dang_ky_ssi(monkeypatch):
@@ -405,7 +405,7 @@ def test_mac_dinh_van_la_fake_va_dang_ky_ssi(monkeypatch):
     assert isinstance(data.get_provider(), SsiProvider)
 
 
-def test_tool_thi_truong_voi_ssi_provider(monkeypatch, tmp_path):
+def test_ssi_provider_gia_va_chi_so(tmp_path):
     fixtures = {
         "stock": _doc_fixture("ssi_stock_FPT.json"),
         "fin": _doc_fixture("vietcap_fin_FPT.json"),
@@ -415,18 +415,16 @@ def test_tool_thi_truong_voi_ssi_provider(monkeypatch, tmp_path):
         return fixtures["stock"] if "ssi.com.vn" in url else fixtures["fin"]
 
     prov = SsiProvider(cache_dir=tmp_path, fetch_fn=fake_fetch, sleep_fn=lambda _: None)
-    monkeypatch.setattr(data, "get_provider", lambda: prov)
-    monkeypatch.setattr(thi_truong, "get_provider", lambda: prov)
 
-    g = thi_truong.gia_hien_tai("fpt")
+    g = prov.gia_hien_tai("fpt")
     assert g["ma"] == "FPT" and g["gia"] == 47_050.0 and g["nguon"] == NGUON_SSI
 
-    cs = thi_truong.chi_so_tai_chinh("fpt")
+    cs = prov.chi_so_tai_chinh("fpt")
     assert cs["pe"] == 8.59 and cs["roe_pct"] == 26.02
     assert cs["tang_truong_doanh_thu_pct"] is None
     assert cs["tang_truong_loi_nhuan_pct"] is None
     assert "nguồn chưa có" in cs["ghi_chu"]
-    assert cs["nguon"] == NGUON_SSI
+    assert prov.nguon == NGUON_SSI
 
 
 # --- 6. Live test (bỏ qua mặc định, bật bằng ZSTOCK_LIVE=1) ---
@@ -438,10 +436,11 @@ def test_live_ssi_va_vietcap(monkeypatch, tmp_path):
     monkeypatch.setenv("ZSTOCK_HOME", str(tmp_path))
     data.get_provider.cache_clear()
 
-    g = thi_truong.gia_hien_tai("FPT")
+    prov = data.get_provider()
+    g = prov.gia_hien_tai("FPT")
     assert g["gia"] > 0 and g["nguon"] == NGUON_SSI
 
-    cs = thi_truong.chi_so_tai_chinh("FPT")
+    cs = prov.chi_so_tai_chinh("FPT")
     assert cs["pe"] is not None and cs["roe_pct"] is not None
     assert cs["tang_truong_doanh_thu_pct"] is None
-    assert cs["nguon"] == NGUON_SSI
+    assert prov.nguon == NGUON_SSI

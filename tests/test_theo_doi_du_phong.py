@@ -9,7 +9,7 @@ from zstock.data_ssi import NGUON_SSI, ProviderError
 
 
 def _doc_outbox() -> list[dict]:
-    p = notify.outbox_path()
+    p = notify.discord_outbox_path()
     if not p.exists():
         return []
     return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -62,7 +62,7 @@ def test_dem_loi_ben_bao_mat_nguon_va_phuc_hoi_mot_lan(monkeypatch):
     assert r2["loi_lien_tiep"] == 2 and r2["da_bao_mat_nguon"] is False
     assert _doc_outbox() == []
 
-    # Lượt 3 lỗi: đủ ngưỡng → gửi ĐÚNG MỘT cảnh báo --gap
+    # Lượt 3 lỗi: đủ ngưỡng → gửi ĐÚNG MỘT cảnh báo khẩn
     r3 = theo_doi.chay(now)
     assert r3["loi_lien_tiep"] == 3 and r3["da_bao_mat_nguon"] is True
     tin = _doc_outbox()
