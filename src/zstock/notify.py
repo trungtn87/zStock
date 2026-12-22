@@ -22,7 +22,13 @@ import urllib.request
 from datetime import datetime
 from typing import Any
 
-from .config import discord_config_path, discord_outbox_path, outbox_path, rate_limit_path
+from .config import (
+    discord_config_path,
+    discord_outbox_path,
+    notify_log_path,
+    outbox_path,
+    rate_limit_path,
+)
 
 log = logging.getLogger(__name__)
 
@@ -192,6 +198,84 @@ def _ghi_outbox(path, tin: dict) -> None:
         f.write(json.dumps(tin, ensure_ascii=False) + "\n")
 
 
+def _dem_dong_jsonl(path) -> int:
+    if not path.exists():
+        return 0
+    try:
+        return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+    except OSError:
+        return 0
+
+
+def _ghi_nhat_ky(
+    ts_now: float,
+    tieu_de: str,
+    zdesk: bool | None,
+    discord: bool | None,
+    gap: bool = False,
+    loai: str = "gui",
+) -> None:
+    """Ghi metadata gửi thông báo (KHÔNG lưu nội dung nhạy cảm hay URL webhook)."""
+    entry = {
+        "thoi_gian": datetime.fromtimestamp(ts_now).isoformat(timespec="seconds"),
+        "tieu_de": cat(_an_bi_mat(str(tieu_de), _doc_discord_webhook()), 120),
+        "zdesk": zdesk,
+        "discord": discord,
+        "gap": bool(gap),
+        "loai": loai,
+    }
+    try:
+        with notify_log_path().open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        log.warning("Không ghi được nhật ký thông báo (notify_log.jsonl).")
+
+
+def doc_nhat_ky(limit: int = 50) -> list[dict[str, Any]]:
+    """Đọc nhật ký thông báo gần đây, mới nhất ở đầu."""
+    p = notify_log_path()
+    if not p.exists() or limit <= 0:
+        return []
+    items: list[dict[str, Any]] = []
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            items.append(obj)
+    return list(reversed(items[-limit:]))
+
+
+def thong_ke_tran_gio(now: float | datetime | None = None) -> dict[str, Any]:
+    """Thống kê trần gửi tin 6 tin/giờ cho từng kênh và số tin chờ gửi lại."""
+    ts_now = _chuan_hoa_ts(now)
+    data = _doc_rate_limit(ts_now)
+    zd_sent = len(data.get("zdesk", []))
+    dc_sent = len(data.get("discord", []))
+    return {
+        "gioi_han": MAX_TIN_MOI_GIO,
+        "zdesk": {
+            "da_gui": zd_sent,
+            "con_lai": max(0, MAX_TIN_MOI_GIO - zd_sent),
+            "cho_gui_lai": _dem_dong_jsonl(outbox_path()),
+        },
+        "discord": {
+            "da_gui": dc_sent,
+            "con_lai": max(0, MAX_TIN_MOI_GIO - dc_sent),
+            "cho_gui_lai": _dem_dong_jsonl(discord_outbox_path()),
+        },
+        "discord_da_cau_hinh": bool(_doc_discord_webhook()),
+    }
+
+
 def _gui_discord_mot(tin: dict[str, Any], url: str) -> bool:
     """Gửi một tin tới Discord webhook. Xử lý 429 tối đa 2 lần thử lại, timeout 10s."""
     payload = {
@@ -301,6 +385,7 @@ def gui(
         log.warning("Lỗi kênh Discord: %s", type(e).__name__)
         discord_ok = False
 
+    _ghi_nhat_ky(ts_now, tieu_de, zdesk_ok, discord_ok, gap=bool(gap), loai="gui")
     return {"zdesk": zdesk_ok, "discord": discord_ok}
 
 
@@ -314,6 +399,7 @@ def _gui_lai_zdesk(ts_now: float) -> int:
     for t in tin_ds:
         if _con_suat_gui("zdesk", ts_now) and _goi(t):
             _ghi_nhan_gui("zdesk", ts_now)
+            _ghi_nhat_ky(ts_now, t.get("tieu_de", ""), zdesk=True, discord=None, gap=bool(t.get("gap")), loai="gui_lai")
             da_gui += 1
         else:
             con_lai.append(t)
@@ -339,6 +425,7 @@ def _gui_lai_discord(ts_now: float) -> int:
     for t in tin_ds:
         if _con_suat_gui("discord", ts_now) and _gui_discord_mot(t, url):
             _ghi_nhan_gui("discord", ts_now)
+            _ghi_nhat_ky(ts_now, t.get("tieu_de", ""), zdesk=None, discord=True, gap=bool(t.get("gap")), loai="gui_lai")
             da_gui += 1
         else:
             con_lai.append(t)
@@ -366,14 +453,19 @@ def gui_lai(now: float | datetime | None = None) -> int:
     return tong
 
 
-def _in_an_toan(msg: str) -> None:
-    """In tiếng Việt an toàn trên console cp1252 (không văng UnicodeEncodeError)."""
-    for stream in (sys.stdout,):
+def bat_in_an_toan() -> None:
+    """Chuyển stdout/stderr sang UTF-8 (replace) để không văng UnicodeEncodeError trên cp1252."""
+    for stream in (sys.stdout, sys.stderr):
         try:
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="replace")
         except (OSError, ValueError, AttributeError):
             pass
+
+
+def _in_an_toan(msg: str) -> None:
+    """In tiếng Việt an toàn trên console cp1252 (không văng UnicodeEncodeError)."""
+    bat_in_an_toan()
     try:
         print(msg)
     except UnicodeEncodeError:
@@ -381,8 +473,24 @@ def _in_an_toan(msg: str) -> None:
         print(msg.encode(enc, errors="replace").decode(enc, errors="replace"))
 
 
+class _SafeArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser không văng UnicodeEncodeError khi in tiếng Việt trên console cp1252."""
+
+    def _print_message(self, message: str, file=None) -> None:
+        if not message:
+            return
+        if file is None:
+            file = sys.stderr
+        try:
+            file.write(message)
+        except UnicodeEncodeError:
+            enc = getattr(file, "encoding", None) or "ascii"
+            file.write(message.encode(enc, errors="replace").decode(enc, errors="replace"))
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Gửi cảnh báo Z Stock (Z Desk + Discord)")
+    bat_in_an_toan()
+    ap = _SafeArgumentParser(description="Gửi cảnh báo Z Stock (Z Desk + Discord)")
     ap.add_argument("--thu-discord", action="store_true", help="gửi một tin kiểm tra tới Discord webhook")
     args = ap.parse_args(argv)
     if args.thu_discord:

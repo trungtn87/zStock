@@ -105,6 +105,25 @@ Mọi cảnh báo gửi qua `notify.gui()` (cả chạm ngưỡng giá lẫn `--
 
 > **Cảnh báo bảo mật:** **Ai có URL webhook này đều gửi được tin vào kênh Discord của bạn.** Không chia sẻ, không dán vào issue/log/chat công khai, không commit `discord.json` hay `discord_outbox.jsonl`.
 
+## Web local (`zstock-web`)
+Giao diện web chạy cục bộ trên PC (HTML/CSS thuần, tiếng Việt, chạy offline, không tải CDN).
+- **An toàn:** chỉ lắng nghe `127.0.0.1` (mặc định cổng `8765`, đổi bằng `--port` hoặc `ZSTOCK_WEB_PORT`), kiểm tra header `Host` chống DNS rebinding, mọi form ghi đều yêu cầu mã chống CSRF + kiểm `Origin`/`Referer`, không hiển thị URL webhook Discord hay khoá bí mật, không có chức năng đặt lệnh/nối môi giới/chuyển tiền.
+- **Các trang:**
+  - `/` **Danh mục:** vị thế, số lượng, giá vốn BQ, giá hiện tại, lãi/lỗ (VND & %), tỷ trọng, nguồn giá.
+  - `/vong-doi` **Danh mục theo vòng đời:** từng phần (lot), số lần mua thêm, giá vốn BQ, % lãi/lỗ sau phí/thuế, bước hiện tại, các mốc kế tiếp từ bảng `vong_doi` và `db.replay()`.
+  - `/giao-dich` **Giao dịch:** form nhập mua/bán, sửa và xoá có bước xác nhận (`/giao-dich/sua`, `/giao-dich/xoa`). Trước mỗi lần sửa/xoá tự sao lưu file DB vào `data_dir()/backups/`, kiểm tra lại `db.replay()` trong transaction, tính lại bảng `vong_doi` và xoá cờ chống lặp `trang_thai_quy_tac` (không gửi thông báo, không thêm công cụ MCP sửa/xoá).
+  - `/theo-doi` **Danh sách theo dõi:** xem/thêm/xoá (dùng `them_theo_doi`/`xoa_theo_doi`, xác minh mã qua nguồn giá).
+  - `/canh-bao` **Cảnh báo giá:** xem/thêm/xoá (dùng hàm sẵn của `danh_muc.py`/`db.py`).
+  - `/chien-luoc` **Cấu hình chiến lược:** bật/tắt `chien_luoc_vong_doi` trong `quy_tac.json` (mặc định Đang TẮT) và chỉnh `chien_luoc.json` (đã cập nhật theo PR #9: dùng `so_luong_moi_phan`, không còn `von_toi_da_moi_ma_vnd`).
+  - `/thong-bao` **Thông báo & Lịch chạy:** đếm trần 6 tin/giờ theo từng kênh (Z Desk/Discord), trạng thái Discord (đã cấu hình / chưa), trạng thái 2 tác vụ Task Scheduler, nhật ký gửi từ `notify_log.jsonl` (chỉ metadata, không lưu nội dung nhạy cảm).
+  - `/nguon-du-lieu` **Nguồn dữ liệu:** đọc `theo_doi_state.json` (SSI/VNDirect dự phòng, lần lấy giá gần nhất, bộ đếm lỗi liên tiếp, trạng thái báo mất nguồn).
+- **Chạy thử an toàn với dữ liệu giả & DB tạm:**
+  ```powershell
+  $env:ZSTOCK_PROVIDER = "fake"
+  zstock-web --port 8765
+  ```
+  Để xem giá thật, đặt `ZSTOCK_PROVIDER=ssi`. Không tự chạy khi mở máy.
+
 ## Chạy thử
 ```bash
 python -m venv .venv && .venv/Scripts/pip install -e ".[dev]" && .venv/Scripts/python -m pytest
