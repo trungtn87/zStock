@@ -216,6 +216,27 @@ def test_mua_them_khong_gioi_han_von_voi_100_co_phieu(monkeypatch):
     assert "MUA THÊM" in _doc_outbox()[0]["tieu_de"]
 
 
+@pytest.mark.parametrize(
+    "dang_giu, mua_them, hoa_von, chot",
+    [(100, 100, "95,381", "104,919"), (150, 100, "96,385", "106,023"), (150, 50, "97,891", "107,680")],
+)
+def test_moc_neu_mua_them_tinh_theo_von_binh_quan_moi(dang_giu, mua_them, hoa_von, chot):
+    _bat_quy_tac(params={**OWNER_PARAMS, "so_luong_moi_phan": mua_them})
+    qt = vong_doi.nap_quy_tac_vong_doi()
+    tin = qt.danh_gia(quy_tac.DuLieuMa(
+        ma="FPT", loai_danh_sach="nam_giu", bars=[], gia_hien_tai=90_000,
+        gia_von_tb=100_000, so_luong=dang_giu, nen_chua_dong=False, so_phan=1,
+    ))
+    assert tin.loai == vong_doi.LOAI_MUA_THEM
+    for msg in (tin.noi_dung, tin.noi_dung_discord):
+        assert "vốn BQ 100,000 (-10.36% sau phí/thuế)" in msg
+        assert f"Hoà vốn: {hoa_von}" in msg and f"Chốt +10%: {chot}" in msg
+        assert "nếu mua thêm ở giá 90,000" in msg.lower()
+        assert " cp" not in msg.lower() and "cổ phiếu" not in msg.lower()
+        assert f"{dang_giu * 100_000:,}" not in msg
+        assert f"{dang_giu * 100_000 + mua_them * 90_000:,}" not in msg
+
+
 def test_so_luong_moi_phan_khong_hop_le_thi_khong_chay(monkeypatch, caplog):
     danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
     _bat_quy_tac(params={**OWNER_PARAMS, "so_luong_moi_phan": 0})
@@ -392,7 +413,8 @@ def test_loi_nguon_khong_doi_trang_thai_va_khoi_phuc(monkeypatch):
     assert len(tins) == 2 and "lấy lại được giá" in tins[1]["tieu_de"]
 
 
-def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch):
+@pytest.mark.parametrize("gia_fpt", [115_000, 90_000])
+def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch, gia_fpt):
     monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
     danh_muc.ghi_giao_dich("FPT", "mua", 345, 100_000, "2026-01-02")
     danh_muc.ghi_giao_dich("HPG", "mua", 789, 25_000, "2026-01-02")
@@ -405,7 +427,7 @@ def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch):
         return _FakeResp()
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 115_000.0, "HPG": 29_000.0}))
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": gia_fpt, "HPG": 29_000.0}))
 
     r = theo_doi.chay(datetime(2026, 12, 22, 10, 0))
     assert r["da_bao_vong_doi"] == 2
@@ -423,6 +445,11 @@ def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch):
     assert "FPT" in msg and "HPG" in msg
     assert "345" not in msg and "789" not in msg
     assert "34,500,000" not in msg and "19,725,000" not in msg
+    if gia_fpt == 90_000:
+        assert "BQ 100,000 (-10.36%)" in msg
+        assert "nếu mua thêm ở giá 90,000" in msg.lower()
+        assert "Hoà vốn: 98,145" in msg and "Chốt +10%: 107,959" in msg
+        assert "43,500,000" not in msg and "100 cp" not in msg.lower()
     assert "200,000,000" not in msg
     assert notify.DISCLAIMER in msg
 

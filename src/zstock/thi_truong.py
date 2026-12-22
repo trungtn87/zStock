@@ -79,7 +79,10 @@ _DIEU_KIEN = {
 
 
 def loc_vn100(dieu_kien: dict) -> dict:
-    """Lọc rổ VN100 theo điều kiện. Khóa: pe_max, pb_max, roe_min, rsi_max, rsi_min, tang_truong_loi_nhuan_min."""
+    """Lọc rổ VN100 theo pe_max, pb_max, roe_min, rsi_max, rsi_min, tang_truong_loi_nhuan_min.
+
+    pe_max và pb_max chỉ nhận P/E và P/B dương. P/E âm cho biết doanh nghiệp đang lỗ.
+    """
     sai = set(dieu_kien) - set(_DIEU_KIEN)
     if sai:
         raise ValueError(f"Điều kiện không hỗ trợ: {sorted(sai)}. Dùng: {sorted(_DIEU_KIEN)}")
@@ -94,7 +97,11 @@ def loc_vn100(dieu_kien: dict) -> dict:
         for khoa, nguong in dieu_kien.items():
             truong, so_sanh = _DIEU_KIEN[khoa]
             v = gia_tri.get(truong)
-            if v is None or (v > nguong if so_sanh == "<=" else v < nguong):
+            if (
+                v is None
+                or (khoa in ("pe_max", "pb_max") and v <= 0)
+                or (v > nguong if so_sanh == "<=" else v < nguong)
+            ):
                 ok = False
                 break
         if ok:

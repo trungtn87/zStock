@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -107,6 +107,25 @@ def test_parse_tai_chinh_vietcap_fixture_that(ma, pe, pb, roe_pct, roa_pct):
     assert r["tang_truong_doanh_thu_pct"] is None
     assert r["tang_truong_loi_nhuan_pct"] is None
     assert "nguồn chưa có" in r["ghi_chu"]
+
+
+def test_vietcap_uu_tien_ttm_moi_nhat_truoc_dong_nam():
+    rows = [
+        {"ratioType": "RATIO_YEAR", "year": "2026", "quarter": 5, "pe": 20},
+        {"ratioType": "RATIO_TTM", "year": "2026", "quarter": 4, "pe": 12},
+        {"ratioType": "RATIO_TTM", "year": "2026", "quarter": 3, "pe": 11},
+        {"ratioType": "RATIO_YEAR", "year": "2027", "quarter": 5, "pe": 21},
+    ]
+    r = phan_tich_tai_chinh_vietcap({"data": rows})
+    assert r["pe"] == 12 and r["ky_bao_cao"] == "2026 Q4"
+
+
+def test_vietcap_dung_nam_moi_nhat_khi_khong_co_ttm():
+    rows = [
+        {"ratioType": "RATIO_YEAR", "year": "2026", "quarter": 5, "pe": 20},
+        {"ratioType": "RATIO_YEAR", "year": "2025", "quarter": 5, "pe": 18},
+    ]
+    assert phan_tich_tai_chinh_vietcap({"data": rows})["pe"] == 20
 
 
 # --- 2. Trường thiếu & đổi cấu trúc ---
@@ -246,8 +265,53 @@ def test_loi_http_chan_hoac_doi_endpoint_khong_retry(tmp_path, code):
 # --- 4. Cache trên đĩa & rate-limit Vietcap ---
 
 
+@pytest.mark.parametrize(
+    "ngay_den, luc_ghi, luc_doc, so_lan_goi",
+    [
+        (21, "11:00", "15:10", 2),
+        (21, "11:00", "11:02", 1),
+        (21, "11:00", "11:06", 2),
+        (21, "15:04", "15:06", 2),
+        (21, "15:10", "20:00", 1),
+        (21, "15:05", "20:00", 1),
+        (22, "11:00", "11:06", 2),  # Ngày kết thúc ở tương lai
+    ],
+)
+def test_cache_lich_su_theo_gio_dong_phien_viet_nam(tmp_path, ngay_den, luc_ghi, luc_doc, so_lan_goi):
+    def gio_vn(gio):
+        return datetime.fromisoformat(f"2026-12-21T{gio}:00+07:00").timestamp()
+
+    calls = []
+
+    def fake_fetch(url, timeout, headers):
+        calls.append(url)
+        dong = 90 if len(calls) == 1 else 92
+        return {"code": "SUCCESS", "data": {
+            "t": [gio_vn("09:00")], "o": [90], "h": [92], "l": [89], "c": [dong], "v": [100],
+        }}
+
+    now = gio_vn(luc_ghi)
+    prov = SsiProvider(cache_dir=tmp_path, fetch_fn=fake_fetch, clock_fn=lambda: now)
+    tu, den = date(2026, 12, 1), date(2026, 12, ngay_den)
+    assert prov.lich_su("FPT", tu, den)[-1]["dong"] == 90_000
+    now = gio_vn(luc_doc)
+    bars, nguon = prov.lich_su_kem_nguon("FPT", tu, den)
+    assert len(calls) == so_lan_goi
+    assert bars[-1]["dong"] == (90_000 if so_lan_goi == 1 else 92_000)
+    assert nguon == NGUON_SSI
+
+
+def test_cache_cu_ghi_truoc_khi_dong_phien_het_han_dung_15h05(tmp_path):
+    ts = datetime.fromisoformat("2026-12-21T15:04:00+07:00").timestamp()
+    p = tmp_path / "ssi_hist_FPT_2026-12-01_2026-12-21.json"
+    p.write_text(json.dumps({"ts": ts, "data": [{"dong": 90_000}]}), encoding="utf-8")
+    prov = SsiProvider(cache_dir=tmp_path, clock_fn=lambda: ts + 60,
+                       fetch_fn=lambda *args: {"code": "SUCCESS", "data": {"t": []}})
+    assert prov.lich_su("FPT", date(2026, 12, 1), date(2026, 12, 21)) == []
+
+
 def test_cache_ttl_gia_lich_su_tai_chinh(tmp_path):
-    now = [1_700_000_000.0]
+    now = [datetime.fromisoformat("2026-12-22T11:00:00+07:00").timestamp()]
     calls = []
     fixtures = {
         "stock": _doc_fixture("ssi_stock_FPT.json"),

@@ -20,9 +20,17 @@ XOA = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=T
 
 
 def _gia(ma: str) -> float:
-    hn = date.today()
     from datetime import timedelta
-    bars = get_provider().lich_su(ma, hn - timedelta(days=10), hn)
+
+    prov = get_provider()
+    gia_hien_tai = getattr(prov, "gia_hien_tai", None)
+    if callable(gia_hien_tai):
+        gia = (gia_hien_tai(ma) or {}).get("gia")
+        if gia is None or gia <= 0:
+            raise ValueError(f"Không có giá cho {ma}")
+        return gia
+    hn = date.today()
+    bars = prov.lich_su(ma, hn - timedelta(days=10), hn)
     if not bars:
         raise ValueError(f"Không có giá cho {ma}")
     return bars[-1]["dong"]

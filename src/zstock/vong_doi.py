@@ -470,9 +470,16 @@ class ChienLuocVongDoi:
         so_phan: int,
         so_phan_sau: int,
     ) -> TinHieu:
-        moc = tinh_cac_moc(gv_bq, so_phan_sau, self.cfg)
+        gv_tinh_moc = gv_bq
+        if loai == LOAI_MUA_THEM:
+            dang_giu = du_lieu.so_luong
+            mua_them = self.cfg.so_luong_moi_phan
+            gv_tinh_moc = (gv_bq * dang_giu + gia * mua_them) / (dang_giu + mua_them)
+        moc = tinh_cac_moc(gv_tinh_moc, so_phan_sau, self.cfg)
         nhan_buoc = _nhan_buoc(so_phan, self.cfg.so_lan_mua_them_toi_da)
         moc_tiep = _mo_ta_moc_ke_tiep(loai, moc, self.cfg, so_phan_sau)
+        if loai == LOAI_MUA_THEM:
+            moc_tiep = f"Nếu mua thêm ở giá {_dinh_dang_gia(gia)} → {moc_tiep}"
         ten_th = _TEN_TIN_HIEU[loai]
         dau = "+" if lai_lo_pct >= 0 else ""
 

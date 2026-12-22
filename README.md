@@ -13,29 +13,33 @@ MCP chứng khoán chạy trên PC cho Z Desk. Phần B của phiếu "MCP trên
 Khai vào `servers` của `zdesk.config.json`: xem `zdesk.servers.example.json`.
 
 ## Nguồn dữ liệu (`ZSTOCK_PROVIDER`)
-- **Mặc định vẫn là `fake`** (`ZSTOCK_PROVIDER=fake`) để chạy thử offline an toàn; mọi kết quả đều có trường `nguon` ghi rõ giả hay thật.
+- **Khi không đặt `ZSTOCK_PROVIDER`, code vẫn mặc định dùng `fake`** để chạy thử offline. File mẫu [zdesk.servers.example.json](zdesk.servers.example.json) đặt `ZSTOCK_PROVIDER=ssi` cho cả hai server.
+- Danh mục luôn do bạn nhập tay. Giá thật chỉ để tham khảo khi xem danh mục và theo dõi tín hiệu. Z Stock không nối tài khoản môi giới hay đặt lệnh.
 - **Nguồn thật đã chọn: `ZSTOCK_PROVIDER=ssi`** (`SsiProvider` trong [src/zstock/data_ssi.py](src/zstock/data_ssi.py)):
   - **Nguồn chính — SSI iBoard** (`iboard-query.ssi.com.vn`, `iboard-api.ssi.com.vn`): giá hiện tại, lịch sử OHLCV (nghìn đồng → nhân `1000` về **VND**), rổ VN100 (100 mã).
   - **Nguồn dự phòng giá & lịch sử — VNDirect `dchart-api`** (`dchart-api.vndirect.com.vn/dchart/history`): khi SSI lỗi đủ **3 lần** (1 lần đầu + 2 lần thử lại), tự chuyển sang VNDirect (cũng thử tối đa 3 lần, chuẩn hóa nghìn đồng → VND). Kết quả ghi rõ `"nguon": "vndirect (du phong)"`. Nếu cả hai nguồn đều lỗi → ném `ProviderError` tiếng Việt nêu rõ cả hai nguồn, **không** âm thầm quay về dữ liệu giả.
-  - **Chỉ số tài chính (`pe`, `pb`, `roe_pct`, `roa_pct`, `von_hoa`, `ky_bao_cao`):** Vietcap IQ (`iq.vietcap.com.vn/api/iq-insight-service/v1/company/{MA}/statistics-financial`). Chưa có dự phòng; `roe`/`roa` nhân `100` về `%`.
+  - **Chỉ số tài chính** (`pe`, `pb`, `roe_pct`, `roa_pct`, `von_hoa`, `ky_bao_cao`) lấy từ Vietcap IQ (`iq.vietcap.com.vn/api/iq-insight-service/v1/company/{MA}/statistics-financial`). Ưu tiên số liệu 12 tháng gần nhất (`RATIO_TTM`), chỉ dùng số liệu năm khi thiếu dòng TTM. `roe` và `roa` nhân `100` về `%`. Chưa có nguồn dự phòng.
   - **Trường chưa có:** `tang_truong_doanh_thu_pct` và `tang_truong_loi_nhuan_pct` trả `None` kèm `ghi_chu` (`"nguồn chưa có..."`), không bịa số.
   - **Không cần đăng nhập, không cần khoá API, chỉ dùng thư viện chuẩn (`urllib`).**
 - **Điều kiện sử dụng & bảo vệ hệ thống nguồn:**
   - Chỉ dùng cho mục đích **cá nhân**, không tái phân phối dữ liệu.
   - `User-Agent` trung thực: `ZStock/0.1 (personal-research; +https://github.com/trungtn87/zStock)` (không giả trình duyệt).
-  - Cache trên đĩa trong `%LOCALAPPDATA%\z-stock\cache\` (hoặc `$ZSTOCK_HOME/cache/`): giá hiện tại tối đa **60 giây**, lịch sử OHLCV & VN100 **1 ngày**, chỉ số tài chính **7 ngày**.
+  - Cache trên đĩa trong `%LOCALAPPDATA%\z-stock\cache\` (hoặc `$ZSTOCK_HOME/cache/`). Giá hiện tại lưu tối đa **60 giây**, rổ VN100 **24 giờ**, chỉ số tài chính **7 ngày**.
+  - Lịch sử OHLCV ngày tính theo **15:05 giờ Việt Nam (UTC+7)** của ngày kết thúc `den`. Bản ghi trước mốc này dùng tối đa **5 phút**, kể cả khi `den` ở tương lai, và hết hạn ngay khi tới mốc. Bản ghi từ mốc này trở đi dùng tối đa **24 giờ**.
   - Giữa hai lần gọi **Vietcap IQ** cách nhau tối thiểu **10 giây**.
   - Timeout 10s, retry tối đa 2 lần. **Nếu API lỗi/chặn/đổi cấu trúc → ném lỗi rõ ràng bằng tiếng Việt, tuyệt đối KHÔNG âm thầm quay về dữ liệu giả.**
 - **Rủi ro cần lưu ý:** đây là các **API nội bộ công khai** của giao diện web SSI iBoard và Vietcap IQ, **không có cam kết SLA** và **có thể đổi cấu trúc hoặc chặn bất cứ lúc nào**. Đã kiểm chứng nhanh ngoài giờ giao dịch với 6 mã HNX/UPCOM (`SHS`, `PVS`, `IDC`, `ACV`, `VGI`, `QNS` — đều lấy được giá & lịch sử, 0 lỗi); chưa kiểm chứng trong giờ giao dịch thực (9:00–15:00).
 - **`VnstockProvider` (chưa kiểm chứng):** gói `vnstock` hiện bị gỡ khỏi PyPI (HTTP 404, 21/12/2026) và chuyển sang kho riêng `vnstocks.com/api/packages`. Không đặt làm mặc định ngầm; chỉ giữ mã dự phòng có đánh dấu `vnstock (chua kiem chung)`.
 
 ### Cách bật dữ liệu thật (`ssi`)
-Đặt biến môi trường trong `zdesk.config.json` (mục `z-stock-thi-truong.env`) hoặc trong PowerShell trước khi chạy bộ theo dõi:
+Bạn cần tự kiểm tra `zdesk.config.json` của mình vì file mẫu không tự cập nhật cấu hình đang dùng. Trong `servers`, đặt biến sau ở **cả `z-stock-thi-truong` và `z-stock-danh-muc`**, giữ nguyên các biến và khoá khác.
 ```json
 "env": {
   "ZSTOCK_PROVIDER": "ssi"
 }
 ```
+
+Khi chạy bộ theo dõi riêng trong PowerShell, đặt `$env:ZSTOCK_PROVIDER = "ssi"` trong cùng cửa sổ trước khi chạy. Để thử offline, đặt giá trị `fake`.
 
 SQLite nằm ở `%LOCALAPPDATA%\z-stock\zstock.db` (đổi bằng `ZSTOCK_DB`). Giá vốn là bình quân gia quyền, chưa tính phí và thuế.
 
@@ -57,6 +61,7 @@ SQLite nằm ở `%LOCALAPPDATA%\z-stock\zstock.db` (đổi bằng `ZSTOCK_DB`).
 Quy tắc cảnh báo vòng đời theo các tham số Owner đã chốt (mẫu tại [chien_luoc.example.json](chien_luoc.example.json)):
 - **Cách tính giá vốn:** `binh_quan` (bình quân gia quyền, khớp chính xác `db.replay()`, không tách lot LIFO).
 - **Lãi/lỗ ròng:** tính **sau** phí mua `0,15%`, phí bán `0,15%`, thuế bán `0,10%`.
+- Trong tin **MUA THÊM**, vốn BQ và % lãi/lỗ phản ánh vị thế hiện tại. Mốc hoà vốn và chốt lời tính theo vốn bình quân mới nếu bạn mua thêm một phần ở đúng giá trong tin.
 - **Tham số đã chốt:** chốt lời `+10%` (kể cả khi đang giữ `>= 2` phần mà giá nhảy gap qua `+10%` → báo **CHỐT HẾT**, kết thúc vòng đời); mua thêm `-10%` (tối đa `3` lần mua thêm = `4` phần); **mỗi phần cố định `100` cổ phiếu** (`so_luong_moi_phan = 100`, lô tối thiểu, **không giới hạn theo vốn cần có**); bán phần mua thêm mới nhất tại hoà vốn (`dung_sai_hoa_von_pct = 0`); hết mức mua thêm mà giá giảm tiếp `-10%` dưới vốn BQ → báo tình trạng *"đã hết mức mua thêm, mã đang lỗ so với vốn bình quân"* (không đề xuất giao dịch).
 - **Suy ra từng phần (lot) từ `giao_dich` (bảng `vong_doi`):** tự động đọc giao dịch theo `(ngay, id)`. Mua khi đang giữ `0` cp → mở vòng đời mới (phần `1`). Mua khi đang giữ cp → thêm phần mới. Bán → trừ dần từ **phần mới nhất trước** (LIFO về số lượng phần) nhưng giá vốn còn lại giữ theo bình quân gia quyền (`replay()`). *Nếu một lệnh bán lẻ không khớp đúng khối lượng của phần mới nhất:* giảm bớt số cổ phiếu của phần mới nhất trước; nếu vẫn còn dư thì tiếp tục trừ dần vào các phần liền trước (cách ít phiền Owner nhất, không bắt nhập lại lịch sử cũ). Khi `so_phan` thay đổi, hệ thống tự hạ cờ chống lặp `vong_doi:*` để bước mới có thể báo bình thường.
 - **Lịch chạy & chống ồn:** chạy trong **bộ canh giá 5 phút** (`python -m zstock.theo_doi`, dùng `gia_hien_tai`, **không** dùng nến ngày và **không** chạy ở các lần 11:00/14:15/15:10). Chống lặp theo nguyên tắc tín hiệu xuất hiện lại (tắt → bật). Nếu nhiều mã cùng chạm trong một lượt → **gộp thành 1 tin tóm tắt**. Trần **6 tin/giờ tính riêng cho từng kênh** (`notify_rate_limit.json`; vượt trần thì tạm xếp vào outbox).
