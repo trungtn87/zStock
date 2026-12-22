@@ -18,6 +18,7 @@ FAKE_WEBHOOK = "https://discord.example.invalid/api/webhooks/000000000000000000/
 
 OWNER_PARAMS = {
     "chua_xac_nhan": False,
+    "che_do_tin_hieu": "co_dinh",
     "kieu_gia_von_sau_ban": "binh_quan",
     "muc_chot_loi_pct": 10.0,
     "muc_mua_them_pct": 10.0,
@@ -80,16 +81,25 @@ class _PriceProv:
         return {"ma": ma, "ngay": "2026-12-22", "gia": v, "nguon": NGUON_SSI}
 
 
-def test_file_mau_chien_luoc_dung_tham_so_owner_chot():
+def test_file_mau_chien_luoc_dung_tham_so_mac_dinh_moi():
     sample = Path(__file__).resolve().parent.parent / "chien_luoc.example.json"
     cfg = vong_doi.doc_cau_hinh_chien_luoc(sample)
     assert cfg is not None
+    assert cfg.che_do_tin_hieu == vong_doi.CHE_DO_BB_RSI30
     assert cfg.kieu_gia_von_sau_ban == "binh_quan"
     assert cfg.muc_chot_loi_pct == 10.0
-    assert cfg.muc_mua_them_pct == 10.0
+    assert cfg.muc_mua_them_pct == 15.0
     assert cfg.dung_sai_hoa_von_pct == 0.0
-    assert cfg.so_lan_mua_them_toi_da == 3
+    assert cfg.so_lan_mua_them_toi_da == 2
     assert cfg.so_luong_moi_phan == 100
+    assert cfg.bb_chu_ky == 20
+    assert cfg.bb_do_lech == 2.0
+    assert cfg.bb_lai_toi_thieu_pct == 3.0
+    assert cfg.chot_tran_pct == 25.0
+    assert cfg.rsi_chu_ky == 14
+    assert cfg.rsi_qua_ban == 30.0
+    assert cfg.rsi_lo_toi_thieu_pct == 5.0
+    assert cfg.decay_ngay_phien == 0
     assert cfg.phi_mua == 0.0015
     assert cfg.phi_ban == 0.0015
     assert cfg.thue_ban == 0.0010
@@ -626,6 +636,7 @@ def test_khop_live_va_backtest_tren_kich_ban_gia_co_dinh():
     bt_res = mo_phong_mot_vong_doi(bars, 0, bt_cfg)
 
     live_cfg = vong_doi.CauHinhVongDoi(
+        che_do_tin_hieu=vong_doi.CHE_DO_CO_DINH,
         muc_chot_loi_pct=10.0,
         muc_mua_them_pct=10.0,
         dung_sai_hoa_von_pct=0.0,
@@ -682,3 +693,210 @@ def test_khop_live_va_backtest_tren_kich_ban_gia_co_dinh():
     assert bt_res["ket_thuc"] is True and bt_res["co_lai"] is True
     assert bt_res["so_phan_max"] == 2 and bt_res["so_lan_mua_them_tong"] == 1
     assert bt_res["ly_do"] == "chot_loi"
+
+
+class _HistPriceProv:
+    nguon = NGUON_SSI
+
+    def __init__(self, prices: dict[str, float], bars_by_sym: dict[str, list[dict]]):
+        self.prices = prices
+        self.bars_by_sym = bars_by_sym
+
+    def gia_hien_tai(self, ma: str) -> dict:
+        return {"ma": ma, "ngay": "2026-12-22", "gia": self.prices[ma], "nguon": NGUON_SSI}
+
+    def lich_su(self, ma: str, tu: date, den: date) -> list[dict]:
+        return [dict(b) for b in self.bars_by_sym[ma]]
+
+
+def _make_bars(closes: list[float], end_date: date = date(2026, 12, 21)) -> list[dict]:
+    start = end_date - timedelta(days=len(closes) - 1)
+    return [
+        {
+            "ngay": (start + timedelta(days=i)).isoformat(),
+            "mo": c, "cao": c, "thap": c, "dong": c, "khoi_luong": 100_000,
+        }
+        for i, c in enumerate(closes)
+    ]
+
+
+@pytest.mark.parametrize("now, ngay_gia", [
+    (datetime(2026, 12, 19, 10), None),  # thứ Bảy
+    (datetime(2026, 12, 20, 10), None),  # Chủ nhật
+    (datetime(2026, 12, 21, 8, 59), None),
+    (datetime(2026, 12, 21, 10), "2026-12-18"),  # nguồn vẫn trả phiên trước
+])
+def test_khong_tao_nen_gia_khi_chua_co_phien(now, ngay_gia):
+    bars = [{"ngay": "2026-12-18", "dong": 100_000}]
+    assert vong_doi.gop_gia_hien_tai_vao_bars(bars, 90_000, now, ngay_gia) == bars
+    mo_cua = datetime(2026, 12, 21, 9)
+    moi = vong_doi.gop_gia_hien_tai_vao_bars(bars, 90_000, mo_cua)
+    assert moi == [*bars, {"ngay": "2026-12-21", "dong": 90_000}]
+
+
+def test_mua_them_bb_dung_von_sau_mua_va_giu_bb_tren(monkeypatch):
+    _bat_quy_tac({**OWNER_PARAMS, "che_do_tin_hieu": "bb_rsi30"})
+    danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-12-01")
+    prov = _HistPriceProv({"FPT": 90_000}, {"FPT": _make_bars([96_000] * 20)})
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: prov)
+    monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
+    monkeypatch.setattr(notify, "_gui_discord_mot", lambda tin, url: False)
+    assert theo_doi.chay(datetime(2026, 12, 22, 10))["da_bao_vong_doi"] == 1
+    zd, = _doc_outbox()
+    assert len(zd["noi_dung"]) <= 300 and notify.DISCLAIMER in zd["noi_dung"]
+    assert "MUA THÊM" in zd["tieu_de"]
+    dc, = _doc_discord_outbox()
+    # Vốn sau mua = 95.000. BB 98.315 nằm giữa mức lãi tối thiểu cũ và mới.
+    for msg in (zd["noi_dung"], dc["noi_dung"]):
+        assert "vốn BQ 100,000" in msg and "BB trên 98,315" in msg and "RSI 0.0" in msg
+        assert "Hoà vốn: 95,381" in msg and "Chốt BB(20,2)/trần +25%: 98,315" in msg
+        assert "100 cp" not in msg and "10,000,000" not in msg and "19,000,000" not in msg
+
+
+def test_loi_lich_su_khong_giu_khoa_ghi_va_van_canh_ma_khac(monkeypatch):
+    _bat_quy_tac({**OWNER_PARAMS, "che_do_tin_hieu": "bb_rsi30"})
+    for ma in ("FPT", "HPG"):
+        danh_muc.ghi_giao_dich(ma, "mua", 100, 100_000, "2026-12-01")
+    with db.connect() as conn:
+        conn.execute("UPDATE vong_doi SET so_phan = 2")
+
+    class Nguon(_PriceProv):
+        def lich_su(self, ma, tu, den):
+            with sqlite3.connect(config.db_path(), timeout=0) as khac:
+                khac.execute("BEGIN IMMEDIATE")
+            if ma == "FPT":
+                raise RuntimeError("thiếu nến")
+            return _make_bars([96_000] * 20)
+
+    prov = Nguon({"FPT": 127_000, "HPG": 90_000})
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: prov)
+    kq = theo_doi.chay(datetime(2026, 12, 22, 10))
+    assert kq["loi_quy_tac"] == ["FPT/lich_su: RuntimeError: thiếu nến"]
+    assert kq["loi_ma"] == 0 and kq["da_bao_vong_doi"] == 2
+    tin, = _doc_outbox()
+    assert "FPT:CHỐT HẾT" in tin["noi_dung"] and "HPG:MUA THÊM" in tin["noi_dung"]
+
+
+def test_bollinger_chi_bao_va_chuan_hoa():
+    from zstock import indicators
+
+    assert indicators.bollinger([100.0] * 19, n=20) is None
+    flat = indicators.bollinger([100.0] * 20, n=20, k=2.0)
+    assert flat is not None
+    assert flat["middle"] == pytest.approx(100.0)
+    assert flat["upper"] == pytest.approx(100.0)
+    assert flat["lower"] == pytest.approx(100.0)
+    assert flat["std"] == pytest.approx(0.0)
+
+    vals = [100.0 if i % 2 == 0 else 110.0 for i in range(20)]
+    bb = indicators.bollinger(vals, n=20, k=2.0)
+    assert bb["middle"] == pytest.approx(105.0)
+    assert bb["std"] == pytest.approx(5.0)
+    assert bb["upper"] == pytest.approx(115.0)
+    assert bb["lower"] == pytest.approx(95.0)
+
+
+def test_bb_rsi30_mac_dinh_va_chay_live(monkeypatch):
+    monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
+    sent_discord: list[str] = []
+
+    def fake_urlopen(req, timeout=None):
+        sent_discord.append(json.loads(req.data.decode("utf-8"))["content"])
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    danh_muc.ghi_giao_dich("FPT", "mua", 300, 100_000, "2026-12-01")
+    # Không truyền che_do_tin_hieu -> mặc định phải là bb_rsi30
+    params = {
+        "chua_xac_nhan": False,
+        "kieu_gia_von_sau_ban": "binh_quan",
+        "muc_chot_loi_pct": 10.0,
+        "muc_mua_them_pct": 15.0,
+        "dung_sai_hoa_von_pct": 0.0,
+        "so_lan_mua_them_toi_da": 2,
+        "so_luong_moi_phan": 100,
+        "phi_mua": 0.0015,
+        "phi_ban": 0.0015,
+        "thue_ban": 0.0010,
+    }
+    _bat_quy_tac(params=params)
+    assert vong_doi.doc_cau_hinh_chien_luoc().che_do_tin_hieu == "bb_rsi30"
+    now = datetime(2026, 12, 22, 10, 0)
+
+    # 1. Đi ngang nhẹ (RSI ~ 50), giá 93,000 (-7.37% ròng) -> CHƯA mua thêm vì RSI > 30
+    bars_flat = _make_bars([100_000.0 + (i % 2) * 1_000.0 for i in range(25)])
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: _HistPriceProv({"FPT": 93_000.0}, {"FPT": bars_flat}))
+    assert theo_doi.chay(now)["da_bao_vong_doi"] == 0
+
+    # 2. Giảm mạnh liên tục (RSI <= 30), giá 93,000 (-7.37% <= -5%) -> MUA THÊM!
+    bars_down = _make_bars([110_000.0 - i * 800.0 for i in range(25)])
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: _HistPriceProv({"FPT": 93_000.0}, {"FPT": bars_down}))
+    r_buy = theo_doi.chay(now)
+    assert r_buy["da_bao_vong_doi"] == 1
+    assert "MUA THÊM" in _doc_outbox()[-1]["tieu_de"]
+    assert "RSI" in sent_discord[-1]
+    assert "300" not in sent_discord[-1]  # không lộ số lượng cp lên Discord
+
+    # 3. Reset về giá bình thường rồi kiểm tra CHỐT HẾT khi lãi >= 3% & chạm BB trên
+    bars_tight = _make_bars([100_000.0] * 25)
+    # Với giá 104,000: lãi ròng ~ +3.59% >= 3%, BB(20) sau khi gộp 104k:
+    # mid = 100,200, std = sqrt(19*40000 + 3800^2)/20 ~ 872, upper ~ 101,944 <= 104,000 -> CHỐT HẾT!
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: _HistPriceProv({"FPT": 104_000.0}, {"FPT": bars_tight}))
+    r_tp = theo_doi.chay(now)
+    assert r_tp["da_bao_vong_doi"] == 1
+    assert "CHỐT HẾT" in _doc_outbox()[-1]["tieu_de"]
+    assert "BB trên" in _doc_outbox()[-1]["noi_dung"]
+
+    # 4. Trần bảo vệ +25% vẫn chốt ngay cả khi thiếu lịch sử nến
+    with db.connect() as conn:
+        vong_doi.reset_tin_hieu_vong_doi(conn, "FPT", now)
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 127_000.0}))
+    assert theo_doi.chay(now)["da_bao_vong_doi"] == 1
+    assert "CHỐT HẾT" in _doc_outbox()[-1]["tieu_de"]
+
+
+def test_bb_add15_va_decay_ngay_phien():
+    bars_flat = _make_bars([100_000.0] * 25, end_date=date(2026, 12, 22))
+    cfg = vong_doi.CauHinhVongDoi(
+        che_do_tin_hieu=vong_doi.CHE_DO_BB_ADD15,
+        muc_chot_loi_pct=10.0,
+        muc_mua_them_pct=15.0,
+        dung_sai_hoa_von_pct=0.0,
+        so_lan_mua_them_toi_da=2,
+        so_luong_moi_phan=100,
+        kieu_gia_von_sau_ban="binh_quan",
+        phi_mua=0.0015,
+        phi_ban=0.0015,
+        thue_ban=0.0010,
+        decay_ngay_phien=10,
+    )
+    qt = vong_doi.ChienLuocVongDoi(cfg)
+
+    def _dl(gia: float, bars: list[dict], ngay_vao: str = "2026-12-20") -> quy_tac.DuLieuMa:
+        return quy_tac.DuLieuMa(
+            ma="HPG", loai_danh_sach="nam_giu", bars=bars,
+            gia_hien_tai=gia, gia_von_tb=100_000.0, so_luong=100,
+            nen_chua_dong=False, so_phan=1, so_lan_mua_them=0,
+            lots=[{"phan": 1, "so_luong": 100, "gia_mua": 100_000.0, "ngay": ngay_vao}],
+        )
+
+    # -10% -> chưa mua thêm vì bb_add15 yêu cầu <= -15%
+    assert qt.danh_gia(_dl(90_000.0, bars_flat)) is None
+    # -16% -> MUA THÊM dù RSI chưa chắc <= 30 (chỉ cần bars phẳng)
+    tin_add = qt.danh_gia(_dl(84_000.0, bars_flat))
+    assert tin_add is not None and tin_add.loai == vong_doi.LOAI_MUA_THEM
+
+    # Giữ mới 3 phiên, lãi +2.0% ròng -> chưa chạm BB+3% và chưa chạm decay 10 phiên
+    assert qt.danh_gia(_dl(102_500.0, bars_flat, ngay_vao="2026-12-20")) is None
+    # Giữ >= 10 phiên, lãi +2.0% ròng >= +1.5% -> decay kích hoạt CHỐT HẾT
+    tin_decay = qt.danh_gia(_dl(102_500.0, bars_flat, ngay_vao="2026-12-01"))
+    assert tin_decay is not None and tin_decay.loai == vong_doi.LOAI_CHOT_HET
+
+
+def test_che_do_tin_hieu_sai_khong_chay(tmp_path, caplog):
+    p = tmp_path / "cl.json"
+    p.write_text(json.dumps({**OWNER_PARAMS, "che_do_tin_hieu": "sai_che_do"}), encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        assert vong_doi.doc_cau_hinh_chien_luoc(p) is None
+    assert "che_do_tin_hieu" in caplog.text

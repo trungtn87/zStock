@@ -14,7 +14,7 @@ import os
 import secrets
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -54,21 +54,21 @@ _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _lay_gia_an_toan(ma: str, prov) -> tuple[float | None, str | None, str | None]:
+def _lay_gia_an_toan(ma: str, prov) -> tuple[float | None, str | None, str | None, str | None]:
     """Lấy giá hiện tại của một mã mà không làm sập cả trang khi một mã lỗi."""
     try:
         if hasattr(prov, "gia_hien_tai"):
             r = prov.gia_hien_tai(ma)
             if r and r.get("gia") is not None and float(r["gia"]) > 0:
-                return float(r["gia"]), str(r.get("nguon") or prov.nguon), None
-            return None, str(getattr(prov, "nguon", "")), "Không có giá hợp lệ"
+                return float(r["gia"]), str(r.get("nguon") or prov.nguon), None, r.get("ngay")
+            return None, str(getattr(prov, "nguon", "")), "Không có giá hợp lệ", None
         hn = date.today()
         bars = prov.lich_su(ma, hn - timedelta(days=10), hn)
         if bars:
-            return float(bars[-1]["dong"]), str(prov.nguon), None
-        return None, str(getattr(prov, "nguon", "")), "Không có dữ liệu giá"
+            return float(bars[-1]["dong"]), str(prov.nguon), None, bars[-1].get("ngay")
+        return None, str(getattr(prov, "nguon", "")), "Không có dữ liệu giá", None
     except Exception as e:
-        return None, None, str(e)
+        return None, None, str(e), None
 
 
 def _dinh_dang_ket_qua_task(val: Any) -> str:
@@ -221,7 +221,7 @@ def _tai_du_lieu_danh_muc(prov) -> dict[str, Any]:
             continue
         gv_tb = p["von"] / p["so_luong"]
         tong_von += p["von"]
-        gia, nguon, err = _lay_gia_an_toan(ma, prov)
+        gia, nguon, err, _ = _lay_gia_an_toan(ma, prov)
         if err or gia is None:
             loi_gia[ma] = err or "không có giá"
             gia_tri = None
@@ -271,7 +271,8 @@ def _tai_du_lieu_danh_muc(prov) -> dict[str, Any]:
     }
 
 
-def _tai_du_lieu_vong_doi(prov) -> dict[str, Any]:
+def _tai_du_lieu_vong_doi(prov, now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now()
     cfg = vong_doi.doc_cau_hinh_chien_luoc()
     quy_tac_bat = vong_doi.TEN_QUY_TAC in quy_tac.doc_cau_hinh_quy_tac()
     ly_do = "" if cfg is not None else _ly_do_chien_luoc_chua_hop_le()
@@ -286,7 +287,7 @@ def _tai_du_lieu_vong_doi(prov) -> dict[str, Any]:
         chia = db.da_ap_dung(conn)
         rep = db.replay(rows_gd, chia)
         suy_ra = vong_doi.suy_ra_vong_doi(rows_gd, chia)
-        cho = chia_co_phieu.cho_xac_nhan(conn, tat_ca=suy_ra)
+        cho = chia_co_phieu.cho_xac_nhan(conn, now.date(), suy_ra)
 
     dang_giu: list[dict[str, Any]] = []
     da_dong: list[dict[str, Any]] = []
@@ -313,14 +314,31 @@ def _tai_du_lieu_vong_doi(prov) -> dict[str, Any]:
         so_lan_mt = info["so_lan_mua_them"]
         gv_bq = info["gv_bq"]
         buoc = info["buoc"]
+        gia, nguon, err, ngay_gia = _lay_gia_an_toan(ma, prov)
+        bb_tren = None
+        rsi_val = None
+        if (
+            cfg is not None
+            and cfg.che_do_tin_hieu != vong_doi.CHE_DO_CO_DINH
+            and hasattr(prov, "lich_su")
+        ):
+            try:
+                bars = prov.lich_su(ma, now.date() - timedelta(days=180), now.date())
+                if gia is not None:
+                    bars = vong_doi.gop_gia_hien_tai_vao_bars(bars, gia, now, ngay_gia)
+                cb = vong_doi.tinh_chi_bao_vong_doi(bars, cfg)
+                bb_tren = cb["bb_tren"]
+                rsi_val = cb["rsi"]
+            except Exception:
+                pass
+
         if cfg is not None:
-            moc = vong_doi.tinh_cac_moc(gv_bq, so_phan, cfg)
+            moc = vong_doi.tinh_cac_moc(gv_bq, so_phan, cfg, bb_tren=bb_tren)
         elif vd_row and vd_row["so_phan"] == so_phan and math.isclose(vd_row["gv_bq"], gv_bq):
             moc = vd_row
         else:
             moc = {}
 
-        gia, nguon, err = _lay_gia_an_toan(ma, prov)
         lai_lo_rong_pct = (
             vong_doi.tinh_lai_lo_rong_pct(gia, gv_bq, cfg)
             if (cfg is not None and gia is not None and gv_bq > 0)
@@ -339,6 +357,8 @@ def _tai_du_lieu_vong_doi(prov) -> dict[str, Any]:
                 "nguon": nguon,
                 "loi_gia": err,
                 "lai_lo_rong_pct": lai_lo_rong_pct,
+                "bb_tren": bb_tren,
+                "rsi": rsi_val,
                 "moc_chot": moc.get("moc_chot"),
                 "moc_hoa_von": moc.get("moc_hoa_von"),
                 "moc_mua_them": moc.get("moc_mua_them"),
@@ -377,7 +397,7 @@ def _tai_du_lieu_theo_doi(prov, form: dict[str, str] | None = None) -> dict[str,
     rows = danh_muc.xem_theo_doi()["theo_doi"]
     items = []
     for r in rows:
-        gia, nguon, err = _lay_gia_an_toan(r["ma"], prov)
+        gia, nguon, err, _ = _lay_gia_an_toan(r["ma"], prov)
         items.append(
             {
                 **r,
@@ -419,6 +439,7 @@ def _tai_du_lieu_chien_luoc(form_override: dict[str, str] | None = None) -> dict
         form = dict(form_override)
     elif file_ton_tai and raw:
         form = {
+            "che_do_tin_hieu": str(raw.get("che_do_tin_hieu") or vong_doi.CHE_DO_MAC_DINH),
             "muc_chot_loi_pct": "" if raw.get("muc_chot_loi_pct") is None else str(raw.get("muc_chot_loi_pct")),
             "muc_mua_them_pct": "" if raw.get("muc_mua_them_pct") is None else str(raw.get("muc_mua_them_pct")),
             "dung_sai_hoa_von_pct": "" if raw.get("dung_sai_hoa_von_pct") is None else str(raw.get("dung_sai_hoa_von_pct")),
@@ -428,11 +449,28 @@ def _tai_du_lieu_chien_luoc(form_override: dict[str, str] | None = None) -> dict
             "phi_mua": "" if raw.get("phi_mua") is None else str(raw.get("phi_mua")),
             "phi_ban": "" if raw.get("phi_ban") is None else str(raw.get("phi_ban")),
             "thue_ban": "" if raw.get("thue_ban") is None else str(raw.get("thue_ban")),
+            "bb_chu_ky": str(raw.get("bb_chu_ky", 20)),
+            "bb_do_lech": str(raw.get("bb_do_lech", 2.0)),
+            "bb_lai_toi_thieu_pct": str(raw.get("bb_lai_toi_thieu_pct", 3.0)),
+            "chot_tran_pct": str(raw.get("chot_tran_pct", 25.0)),
+            "rsi_chu_ky": str(raw.get("rsi_chu_ky", 14)),
+            "rsi_qua_ban": str(raw.get("rsi_qua_ban", 30.0)),
+            "rsi_lo_toi_thieu_pct": str(raw.get("rsi_lo_toi_thieu_pct", 5.0)),
+            "decay_ngay_phien": str(raw.get("decay_ngay_phien", 0)),
             "da_xac_nhan": "" if raw.get("chua_xac_nhan") is True else "1",
         }
     else:
         form = {
+            "che_do_tin_hieu": vong_doi.CHE_DO_MAC_DINH,
             "kieu_gia_von_sau_ban": "binh_quan",
+            "bb_chu_ky": "20",
+            "bb_do_lech": "2.0",
+            "bb_lai_toi_thieu_pct": "3.0",
+            "chot_tran_pct": "25.0",
+            "rsi_chu_ky": "14",
+            "rsi_qua_ban": "30.0",
+            "rsi_lo_toi_thieu_pct": "5.0",
+            "decay_ngay_phien": "0",
             "da_xac_nhan": "",
         }
 
@@ -520,15 +558,62 @@ def _luu_cau_hinh_chien_luoc(form: dict[str, str]) -> tuple[bool, str]:
     if phi_ban + thue_ban >= 1.0:
         raise ValueError("Tổng phí bán + thuế bán phải nhỏ hơn 1.")
 
+    che_do = (form.get("che_do_tin_hieu", "") or vong_doi.CHE_DO_MAC_DINH).strip()
+    if che_do not in vong_doi.CAC_CHE_DO_TIN_HIEU:
+        raise ValueError(f"Chế độ tín hiệu không hợp lệ ({che_do}).")
+
+    def _opt_int(key: str, default: int, label: str, min_val: int) -> int:
+        val = form.get(key, "").strip()
+        if not val:
+            return default
+        num = _parse_int_field(form, key, label)
+        if num < min_val:
+            raise ValueError(f"{label} phải >= {min_val}.")
+        return num
+
+    def _opt_float(key: str, default: float, label: str) -> float:
+        val = form.get(key, "").strip()
+        if not val:
+            return default
+        return _parse_float_field(form, key, label)
+
+    bb_chu_ky = _opt_int("bb_chu_ky", 20, "Chu kỳ Bollinger", 2)
+    bb_do_lech = _opt_float("bb_do_lech", 2.0, "Độ lệch Bollinger")
+    if bb_do_lech <= 0:
+        raise ValueError("Độ lệch Bollinger phải > 0.")
+    bb_lai_toi_thieu = _opt_float("bb_lai_toi_thieu_pct", 3.0, "Lãi tối thiểu chốt BB (%)")
+    if bb_lai_toi_thieu < 0:
+        raise ValueError("Lãi tối thiểu chốt BB (%) không được âm.")
+    chot_tran = _opt_float("chot_tran_pct", 25.0, "Trần chốt lời (%)")
+    if chot_tran <= 0:
+        raise ValueError("Trần chốt lời (%) phải > 0.")
+    rsi_chu_ky = _opt_int("rsi_chu_ky", 14, "Chu kỳ RSI", 2)
+    rsi_qua_ban = _opt_float("rsi_qua_ban", 30.0, "Ngưỡng RSI quá bán")
+    if not (0.0 < rsi_qua_ban < 100.0):
+        raise ValueError("Ngưỡng RSI quá bán phải nằm trong (0, 100).")
+    rsi_lo_toi_thieu = _opt_float("rsi_lo_toi_thieu_pct", 5.0, "Lỗ tối thiểu mua thêm RSI (%)")
+    if rsi_lo_toi_thieu < 0:
+        raise ValueError("Lỗ tối thiểu mua thêm RSI (%) không được âm.")
+    decay_ngay_phien = _opt_int("decay_ngay_phien", 0, "Số phiên hạ mục tiêu chốt lời", 0)
+
     da_xac_nhan = form.get("da_xac_nhan", "") in ("1", "true", "on")
     payload = {
         "chua_xac_nhan": not da_xac_nhan,
+        "che_do_tin_hieu": che_do,
         "kieu_gia_von_sau_ban": kieu,
         "muc_chot_loi_pct": muc_chot,
         "muc_mua_them_pct": muc_mua_them,
         "dung_sai_hoa_von_pct": dung_sai,
         "so_lan_mua_them_toi_da": so_lan,
         "so_luong_moi_phan": so_luong_phan,
+        "bb_chu_ky": bb_chu_ky,
+        "bb_do_lech": bb_do_lech,
+        "bb_lai_toi_thieu_pct": bb_lai_toi_thieu,
+        "chot_tran_pct": chot_tran,
+        "rsi_chu_ky": rsi_chu_ky,
+        "rsi_qua_ban": rsi_qua_ban,
+        "rsi_lo_toi_thieu_pct": rsi_lo_toi_thieu,
+        "decay_ngay_phien": decay_ngay_phien,
         "phi_mua": phi_mua,
         "phi_ban": phi_ban,
         "thue_ban": thue_ban,

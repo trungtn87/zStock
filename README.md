@@ -62,14 +62,18 @@ Quy tắc cảnh báo vòng đời theo các tham số Owner đã chốt (mẫu 
 - **Cách tính giá vốn:** `binh_quan` (bình quân gia quyền, khớp chính xác `db.replay()`, không tách lot LIFO).
 - **Lãi/lỗ ròng:** tính **sau** phí mua `0,15%`, phí bán `0,15%`, thuế bán `0,10%`.
 - Trong tin **MUA THÊM**, vốn BQ và % lãi/lỗ phản ánh vị thế hiện tại. Mốc hoà vốn và chốt lời tính theo vốn bình quân mới nếu bạn mua thêm một phần ở đúng giá trong tin.
-- **Tham số đã chốt:** chốt lời `+10%` (kể cả khi đang giữ `>= 2` phần mà giá nhảy gap qua `+10%` → báo **CHỐT HẾT**, kết thúc vòng đời); mua thêm `-10%` (tối đa `3` lần mua thêm = `4` phần); **mỗi phần cố định `100` cổ phiếu** (`so_luong_moi_phan = 100`, lô tối thiểu, **không giới hạn theo vốn cần có**); bán phần mua thêm mới nhất tại hoà vốn (`dung_sai_hoa_von_pct = 0`); hết mức mua thêm mà giá giảm tiếp `-10%` dưới vốn BQ → báo tình trạng *"đã hết mức mua thêm, mã đang lỗ so với vốn bình quân"* (không đề xuất giao dịch).
+- **`bb_rsi30` (mặc định)** chốt khi giá chạm hoặc vượt dải Bollinger trên BB(20, 2) và lãi ròng ≥ 3%, hoặc khi lãi ròng ≥ 25%. Mua thêm khi lỗ ròng ≥ 5% và RSI(14) ≤ 30.
+- **`bb_add15`** chốt như `bb_rsi30`, mua thêm theo `muc_mua_them_pct` (mẫu mới là 15%), không cần RSI.
+- **`co_dinh`** dùng hai ngưỡng `muc_chot_loi_pct` và `muc_mua_them_pct`. Để giữ cách cũ ±10%, thêm `"che_do_tin_hieu": "co_dinh"` vào file cũ và giữ cả hai ngưỡng ở 10.
+- **Khi nâng cấp**, file cũ thiếu `che_do_tin_hieu` sẽ chuyển sang `bb_rsi30`. `so_lan_mua_them_toi_da` giữ theo file cũ, ví dụ 3. Mẫu mới cho phép mua thêm 2 lần, mỗi phần 100 cổ phiếu, không giới hạn theo vốn.
+- **CHỐT HẾT** được ưu tiên khi giá vượt nhiều mốc. Nếu chưa đủ điều kiện chốt và đang giữ từ hai phần, báo bán phần mới nhất khi hoà vốn ròng. Khi đã đạt giới hạn mà lại đủ điều kiện mua thêm, chỉ báo **HẾT MỨC MUA THÊM**.
 - **Suy ra từng phần (lot) từ `giao_dich` (bảng `vong_doi`)** theo thứ tự `(ngay, id)`. Mua khi đang giữ `0` cp → mở vòng đời mới (phần `1`).
-  - Các lần mua **cùng mã, cùng ngày** gộp thành **một phần** nếu không có giao dịch bán mã đó xen giữa. Ví dụ, lệnh mua đầu tiên khớp 4 lần × 25 cp vẫn là 1/4 phần, giá mua tính theo bình quân gia quyền. **Giới hạn** là hai lần mua thêm riêng biệt trong cùng ngày cũng chỉ tính một phần nếu không bán xen giữa.
+  - Các lần mua **cùng mã, cùng ngày** gộp thành **một phần** nếu không có giao dịch bán mã đó xen giữa. Ví dụ, lệnh mua đầu tiên khớp 4 lần × 25 cp vẫn là một phần, giá mua tính theo bình quân gia quyền. **Giới hạn** là hai lần mua thêm riêng biệt trong cùng ngày cũng chỉ tính một phần nếu không bán xen giữa.
   - Mua khác ngày hoặc mua lại sau khi bán một phần → thêm phần mới. Bán hết rồi mua lại → mở vòng đời mới, kể cả trong cùng ngày.
   - Khi bán, trừ số lượng từ **phần mới nhất trước** (LIFO), trừ tiếp vào các phần liền trước nếu cần. Giá vốn còn lại vẫn theo bình quân gia quyền (`replay()`). Khi `so_phan` thay đổi, hệ thống tự hạ cờ chống lặp `vong_doi:*`. Ghi thêm lần khớp vào cùng phần giữ nguyên cờ.
-- **Lịch chạy & chống ồn:** chạy trong **bộ canh giá 5 phút** (`python -m zstock.theo_doi`, dùng `gia_hien_tai`, **không** dùng nến ngày và **không** chạy ở các lần 11:00/14:15/15:10). Chống lặp theo nguyên tắc tín hiệu xuất hiện lại (tắt → bật). Nếu nhiều mã cùng chạm trong một lượt → **gộp thành 1 tin tóm tắt**. Trần **6 tin/giờ tính riêng cho từng kênh** (`notify_rate_limit.json`; vượt trần thì tạm xếp vào outbox).
+- **Bộ canh giá 5 phút** (`python -m zstock.theo_doi`) lấy giá từ `gia_hien_tai` và dùng nến ngày để tính chỉ báo. Quy tắc vòng đời chạy riêng với lịch kỹ thuật 11:00/14:15/15:10. Chỉ báo lại khi tín hiệu tắt rồi bật. Nhiều mã cùng chạm trong một lượt được gộp thành một tin. Trần 6 tin/giờ tính riêng cho từng kênh, tin vượt trần được xếp vào outbox.
 - **Riêng tư Discord:** Discord nhận mã, giá hiện tại, vốn bình quân, `%` lãi/lỗ sau phí/thuế, bước hiện tại, mốc kế tiếp và dòng miễn trừ — **không** gửi số lượng cổ phiếu hay tổng vốn.
-- **Khi lỗi nguồn dữ liệu:** không đổi bảng `vong_doi`, không đổi cờ `trang_thai_quy_tac`, không báo nhầm; dùng chung cơ chế báo mất nguồn/phục hồi (`theo_doi_state.json`, ngưỡng 3 lượt liên tiếp).
+- **Khi lỗi giá**, bộ canh giữ nguyên trạng thái của mã và dùng cơ chế báo mất nguồn sau 3 lượt liên tiếp. Nếu chỉ lỗi lịch sử, các điều kiện chỉ cần giá vẫn được xét. Khi thiếu BB, web ghi rõ mốc chốt là mức trần.
 
 #### Cách bật quy tắc `ChienLuocVongDoi` (khi Owner sẵn sàng)
 1. Sao chép `chien_luoc.example.json` sang `%LOCALAPPDATA%\z-stock\chien_luoc.json` (hoặc `$ZSTOCK_HOME\chien_luoc.json`). File đã điền sẵn tham số Owner chốt (`so_luong_moi_phan = 100`, không giới hạn vốn).
@@ -126,7 +130,7 @@ Giao diện web chạy cục bộ trên PC (HTML/CSS thuần, tiếng Việt, ch
 - **An toàn:** chỉ lắng nghe `127.0.0.1` (mặc định cổng `8765`, đổi bằng `--port` hoặc `ZSTOCK_WEB_PORT`), kiểm tra header `Host` chống DNS rebinding, mọi form ghi đều yêu cầu mã chống CSRF + kiểm `Origin`/`Referer`, không hiển thị URL webhook Discord hay khoá bí mật, không có chức năng đặt lệnh/nối môi giới/chuyển tiền.
 - **Các trang:**
   - `/` **Danh mục:** vị thế, số lượng, giá vốn BQ, giá hiện tại, lãi/lỗ (VND & %), tỷ trọng, nguồn giá.
-  - `/vong-doi` **Danh mục theo vòng đời:** từng phần (lot), số lần mua thêm, giá vốn BQ, % lãi/lỗ sau phí/thuế, bước hiện tại, các mốc kế tiếp từ bảng `vong_doi` và `db.replay()`.
+  - `/vong-doi` **Danh mục theo vòng đời** suy ra từng phần và giá vốn từ giao dịch cùng các đợt chia đã áp dụng, tính lại mốc theo cấu hình và BB mới nhất.
   - `/giao-dich` **Giao dịch:** form nhập mua/bán, sửa và xoá có bước xác nhận (`/giao-dich/sua`, `/giao-dich/xoa`). Trước mỗi lần sửa/xoá tự sao lưu file DB vào `data_dir()/backups/`, kiểm tra lại `db.replay()` trong transaction, tính lại bảng `vong_doi` và xoá cờ chống lặp `trang_thai_quy_tac` (không gửi thông báo, không thêm công cụ MCP sửa/xoá).
   - `/theo-doi` **Danh sách theo dõi:** xem/thêm/xoá (dùng `them_theo_doi`/`xoa_theo_doi`, xác minh mã qua nguồn giá).
   - `/canh-bao` **Cảnh báo giá:** xem/thêm/xoá (dùng hàm sẵn của `danh_muc.py`/`db.py`).

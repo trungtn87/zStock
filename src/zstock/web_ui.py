@@ -735,10 +735,22 @@ def render_vong_doi(data: dict[str, Any]) -> str:
     else:
         trang_thai_txt = "Đang BẬT" if quy_tac_bat else "Đang TẮT"
         badge_cls = "badge-on" if quy_tac_bat else "badge-off"
+        if cfg.che_do_tin_hieu == "bb_rsi30":
+            mo_ta_che_do = (
+                f'Chế độ <code>bb_rsi30</code>: Chốt ≥ +{cfg.bb_lai_toi_thieu_pct:g}% &amp; BB({cfg.bb_chu_ky},{cfg.bb_do_lech:g}) '
+                f'(trần +{cfg.chot_tran_pct:g}%) · Mua thêm ≤ -{cfg.rsi_lo_toi_thieu_pct:g}% &amp; RSI({cfg.rsi_chu_ky}) ≤ {cfg.rsi_qua_ban:g}'
+            )
+        elif cfg.che_do_tin_hieu == "bb_add15":
+            mo_ta_che_do = (
+                f'Chế độ <code>bb_add15</code>: Chốt ≥ +{cfg.bb_lai_toi_thieu_pct:g}% &amp; BB({cfg.bb_chu_ky},{cfg.bb_do_lech:g}) '
+                f'(trần +{cfg.chot_tran_pct:g}%) · Mua thêm -{cfg.muc_mua_them_pct:g}%'
+            )
+        else:
+            mo_ta_che_do = f'Chế độ <code>co_dinh</code>: Chốt +{cfg.muc_chot_loi_pct:g}% · Mua thêm -{cfg.muc_mua_them_pct:g}%'
         top_note = (
             '<div class="banner banner-info">'
             f'Quy tắc <code>chien_luoc_vong_doi</code>: <span class="badge {badge_cls}">{trang_thai_txt}</span> · '
-            f'Chốt +{cfg.muc_chot_loi_pct:g}% · Mua thêm -{cfg.muc_mua_them_pct:g}% '
+            f'{mo_ta_che_do} '
             f'(tối đa {cfg.so_lan_mua_them_toi_da} lần) · Cố định {cfg.so_luong_moi_phan:,} cp/phần · '
             f'Phí mua {cfg.phi_mua*100:.2f}%, phí bán {cfg.phi_ban*100:.2f}%, thuế bán {cfg.thue_ban*100:.2f}%.'
             "</div>"
@@ -785,6 +797,14 @@ def render_vong_doi(data: dict[str, Any]) -> str:
             ghi_chu_gia = f' (lỗi giá: {_e(item["loi_gia"])})'
 
         cap_nhat_txt = item["cap_nhat_luc"] or "Chưa đồng bộ bảng vong_doi"
+        nhan_chot = "Mốc chốt lời"
+        if cfg and cfg.che_do_tin_hieu != "co_dinh" and item.get("bb_tren") is None:
+            nhan_chot += f" (mức trần +{cfg.chot_tran_pct:g}%, chưa có BB)"
+        cb_extra = ""
+        if item.get("bb_tren") is not None or item.get("rsi") is not None:
+            bb_txt = _fmt_gia(item["bb_tren"]) if item.get("bb_tren") is not None else "—"
+            rsi_txt = f"{item['rsi']:.1f}" if item.get("rsi") is not None else "—"
+            cb_extra = f' · BB trên: <strong>{bb_txt}</strong> · RSI: <strong>{rsi_txt}</strong>'
         blocks.append(
             f"""
 <div class="card">
@@ -792,7 +812,7 @@ def render_vong_doi(data: dict[str, Any]) -> str:
     <div>
       <h2 class="card-title">{_e(item["ma"])} — <span class="badge {b_cls}">{_e(nhan_buoc)}</span></h2>
       <div class="help-text">
-        Số lần đã mua thêm: <strong>{item["so_lan_mua_them"]}</strong> ·
+        Số lần đã mua thêm: <strong>{item["so_lan_mua_them"]}</strong>{cb_extra} ·
         Tín hiệu cuối: <strong>{_e(_nhan_tin_hieu(item["tin_hieu_cuoi"]))}</strong> ·
         Cập nhật bảng <code>vong_doi</code>: {_e(cap_nhat_txt)}
       </div>
@@ -806,7 +826,7 @@ def render_vong_doi(data: dict[str, Any]) -> str:
     <div class="vd-stat"><div class="k">Số lượng (replay)</div><div class="v">{_fmt_num(item["so_luong"])}</div></div>
     <div class="vd-stat"><div class="k">Giá vốn BQ</div><div class="v">{_fmt_gia(item["gv_bq"])}</div></div>
     <div class="vd-stat"><div class="k">Giá hiện tại{ghi_chu_gia}</div><div class="v">{_fmt_gia(item["gia_hien_tai"])}</div></div>
-    <div class="vd-stat"><div class="k">Mốc chốt lời</div><div class="v pos">{_fmt_gia(item["moc_chot"])}</div></div>
+    <div class="vd-stat"><div class="k">{nhan_chot}</div><div class="v pos">{_fmt_gia(item["moc_chot"])}</div></div>
     <div class="vd-stat"><div class="k">Mốc hoà vốn</div><div class="v">{_fmt_gia(item["moc_hoa_von"])}</div></div>
     <div class="vd-stat"><div class="k">Mốc mua thêm</div><div class="v neg">{_fmt_gia(item["moc_mua_them"])}</div></div>
   </div>
@@ -1249,20 +1269,29 @@ def render_chien_luoc(data: dict[str, Any], csrf_token: str) -> str:
     </div>
   </div>
   <div class="banner banner-info">
-    <strong>Cập nhật theo PR #9 (<code>718213d</code>):</strong>
-    Repo đã bỏ hạn mức vốn <code>von_toi_da_moi_ma_vnd</code> và <code>ty_le_von_moi_phan</code>,
-    chuyển sang mua cố định theo <strong>số cổ phiếu mỗi phần</strong> (<code>so_luong_moi_phan</code>, ví dụ 100 cp lô tối thiểu).
+    <strong>Cập nhật chế độ chỉ báo mặc định:</strong>
+    Mặc định mới dùng <code>bb_rsi30</code> (chốt khi lãi ≥ +3% &amp; chạm BB trên, mua thêm khi lỗ ≤ -5% &amp; RSI14 ≤ 30).
+    Có thể chuyển sang <code>bb_add15</code> (chốt BB trên, mua thêm -15%) hoặc <code>co_dinh</code> (khoá cứng %).
+    Vẫn giữ cố định theo <strong>số cổ phiếu mỗi phần</strong> (<code>so_luong_moi_phan</code>, ví dụ 100 cp lô tối thiểu).
   </div>
   <form method="post" action="/chien-luoc/luu">
     {_csrf_input(csrf_token)}
     <div class="form-grid">
       <div class="field">
-        <label for="muc_chot_loi_pct">Mốc chốt lời (%)</label>
+        <label for="che_do_tin_hieu">Chế độ tín hiệu</label>
+        <select id="che_do_tin_hieu" name="che_do_tin_hieu">
+          <option value="bb_rsi30" {"selected" if form.get("che_do_tin_hieu", "bb_rsi30") == "bb_rsi30" else ""}>bb_rsi30 (BB trên + quá bán RSI)</option>
+          <option value="bb_add15" {"selected" if form.get("che_do_tin_hieu") == "bb_add15" else ""}>bb_add15 (BB trên + mua thêm -%)</option>
+          <option value="co_dinh" {"selected" if form.get("che_do_tin_hieu") == "co_dinh" else ""}>co_dinh (khoá cứng % cũ)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="muc_chot_loi_pct">Mốc chốt lời (% — chế độ co_dinh)</label>
         <input id="muc_chot_loi_pct" name="muc_chot_loi_pct" type="number" step="any" min="0.01" required placeholder="VD: 10" value="{_e(form.get("muc_chot_loi_pct", ""))}">
       </div>
       <div class="field">
-        <label for="muc_mua_them_pct">Mốc mua thêm (% giảm)</label>
-        <input id="muc_mua_them_pct" name="muc_mua_them_pct" type="number" step="any" min="0.01" required placeholder="VD: 10" value="{_e(form.get("muc_mua_them_pct", ""))}">
+        <label for="muc_mua_them_pct">Mốc mua thêm (% giảm — co_dinh / bb_add15)</label>
+        <input id="muc_mua_them_pct" name="muc_mua_them_pct" type="number" step="any" min="0.01" required placeholder="VD: 15" value="{_e(form.get("muc_mua_them_pct", ""))}">
       </div>
       <div class="field">
         <label for="dung_sai_hoa_von_pct">Dung sai hoà vốn (%)</label>
@@ -1270,11 +1299,43 @@ def render_chien_luoc(data: dict[str, Any], csrf_token: str) -> str:
       </div>
       <div class="field">
         <label for="so_lan_mua_them_toi_da">Số lần mua thêm tối đa</label>
-        <input id="so_lan_mua_them_toi_da" name="so_lan_mua_them_toi_da" type="number" step="1" min="0" required placeholder="VD: 3" value="{_e(form.get("so_lan_mua_them_toi_da", ""))}">
+        <input id="so_lan_mua_them_toi_da" name="so_lan_mua_them_toi_da" type="number" step="1" min="0" required placeholder="VD: 2" value="{_e(form.get("so_lan_mua_them_toi_da", ""))}">
       </div>
       <div class="field">
         <label for="so_luong_moi_phan">Số cổ phiếu mỗi phần</label>
         <input id="so_luong_moi_phan" name="so_luong_moi_phan" type="number" step="1" min="1" required placeholder="VD: 100" value="{_e(form.get("so_luong_moi_phan", ""))}">
+      </div>
+      <div class="field">
+        <label for="bb_chu_ky">Chu kỳ Bollinger Bands</label>
+        <input id="bb_chu_ky" name="bb_chu_ky" type="number" step="1" min="2" placeholder="20" value="{_e(form.get("bb_chu_ky", "20"))}">
+      </div>
+      <div class="field">
+        <label for="bb_do_lech">Độ lệch chuẩn BB</label>
+        <input id="bb_do_lech" name="bb_do_lech" type="number" step="any" min="0.1" placeholder="2.0" value="{_e(form.get("bb_do_lech", "2.0"))}">
+      </div>
+      <div class="field">
+        <label for="bb_lai_toi_thieu_pct">Lãi tối thiểu chốt BB (%)</label>
+        <input id="bb_lai_toi_thieu_pct" name="bb_lai_toi_thieu_pct" type="number" step="any" min="0" placeholder="3.0" value="{_e(form.get("bb_lai_toi_thieu_pct", "3.0"))}">
+      </div>
+      <div class="field">
+        <label for="chot_tran_pct">Trần chốt lời (%)</label>
+        <input id="chot_tran_pct" name="chot_tran_pct" type="number" step="any" min="0.01" placeholder="25.0" value="{_e(form.get("chot_tran_pct", "25.0"))}">
+      </div>
+      <div class="field">
+        <label for="rsi_chu_ky">Chu kỳ RSI</label>
+        <input id="rsi_chu_ky" name="rsi_chu_ky" type="number" step="1" min="2" placeholder="14" value="{_e(form.get("rsi_chu_ky", "14"))}">
+      </div>
+      <div class="field">
+        <label for="rsi_qua_ban">Ngưỡng RSI quá bán</label>
+        <input id="rsi_qua_ban" name="rsi_qua_ban" type="number" step="any" min="1" max="99" placeholder="30.0" value="{_e(form.get("rsi_qua_ban", "30.0"))}">
+      </div>
+      <div class="field">
+        <label for="rsi_lo_toi_thieu_pct">Lỗ tối thiểu mua thêm RSI (%)</label>
+        <input id="rsi_lo_toi_thieu_pct" name="rsi_lo_toi_thieu_pct" type="number" step="any" min="0" placeholder="5.0" value="{_e(form.get("rsi_lo_toi_thieu_pct", "5.0"))}">
+      </div>
+      <div class="field">
+        <label for="decay_ngay_phien">Hạ TP về +1.5% sau N phiên (0 = tắt)</label>
+        <input id="decay_ngay_phien" name="decay_ngay_phien" type="number" step="1" min="0" placeholder="0" value="{_e(form.get("decay_ngay_phien", "0"))}">
       </div>
       <div class="field">
         <label for="kieu_gia_von_sau_ban">Kiểu giá vốn sau bán</label>

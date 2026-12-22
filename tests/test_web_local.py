@@ -20,6 +20,7 @@ FAKE_WEBHOOK = "https://discord.example.invalid/api/webhooks/111111111111111111/
 
 OWNER_PARAMS = {
     "chua_xac_nhan": False,
+    "che_do_tin_hieu": "co_dinh",
     "kieu_gia_von_sau_ban": "binh_quan",
     "muc_chot_loi_pct": 10.0,
     "muc_mua_them_pct": 10.0,
@@ -397,6 +398,80 @@ def test_vong_doi_doi_muc_chot_loi_sau_khi_luu_moc():
     assert round(item["moc_chot"]) == 120_481
 
 
+def test_cau_hinh_cu_giu_so_lan_mua_them_va_doi_che_do():
+    cu = dict(OWNER_PARAMS)
+    del cu["che_do_tin_hieu"]
+    config.chien_luoc_config_path().write_text(json.dumps(cu), encoding="utf-8")
+    cfg = vong_doi.doc_cau_hinh_chien_luoc()
+    assert cfg.che_do_tin_hieu == "bb_rsi30"
+    assert cfg.so_lan_mua_them_toi_da == 3 and cfg.muc_mua_them_pct == 10
+    form = web._tai_du_lieu_chien_luoc()["form"]
+    assert form["che_do_tin_hieu"] == "bb_rsi30" and form["so_lan_mua_them_toi_da"] == "3"
+    web._luu_cau_hinh_chien_luoc({**form, "che_do_tin_hieu": "co_dinh"})
+    cfg = vong_doi.doc_cau_hinh_chien_luoc()
+    assert cfg.che_do_tin_hieu == "co_dinh" and cfg.so_lan_mua_them_toi_da == 3
+    assert cfg.muc_chot_loi_pct == cfg.muc_mua_them_pct == 10
+
+
+@pytest.mark.parametrize("che_do", ["bb_rsi30", "bb_add15"])
+def test_web_tinh_lai_moc_bb_va_ghi_ro_tran_khi_loi_lich_su(che_do):
+    params = {**OWNER_PARAMS, "che_do_tin_hieu": che_do}
+    config.chien_luoc_config_path().write_text(json.dumps(params), encoding="utf-8")
+    gd = danh_muc.ghi_giao_dich("FPT", "mua", 100, 99_000, "2026-01-02")
+    db.sua_giao_dich(gd["id"], "FPT", "mua", 100, 100_000, "2026-01-02")
+    with db.connect() as conn:
+        assert round(conn.execute("SELECT moc_chot FROM vong_doi").fetchone()[0]) == 125_501
+
+    class Nguon:
+        nguon = "mẫu"
+
+        def gia_hien_tai(self, ma):
+            return {"gia": 110_000, "ngay": "2026-12-22"}
+
+        def lich_su(self, ma, tu, den):
+            return [{"ngay": f"2026-12-{i:02}", "dong": 100_000} for i in range(3, 23)]
+
+    now = datetime(2026, 12, 22, 10)
+    data = web._tai_du_lieu_vong_doi(Nguon(), now)
+    item, = data["dang_giu"]
+    assert item["gia_hien_tai"] == 110_000
+    assert round(item["bb_tren"]) == round(item["moc_chot"]) == 104_859
+    assert "chưa có BB" not in web.web_ui.render_vong_doi(data)
+
+    class Loi(Nguon):
+        def lich_su(self, ma, tu, den):
+            raise RuntimeError("mất lịch sử")
+
+    data = web._tai_du_lieu_vong_doi(Loi(), now)
+    item, = data["dang_giu"]
+    assert item["bb_tren"] is None and round(item["moc_chot"]) == 125_501
+    assert "mức trần +25%, chưa có BB" in web.web_ui.render_vong_doi(data)
+
+
+@pytest.mark.parametrize("now", [
+    datetime(2026, 12, 19, 10), datetime(2026, 12, 20, 10), datetime(2026, 12, 21, 8, 59),
+])
+def test_web_giu_chi_bao_phien_cuoi_khi_chua_mo_cua(now):
+    params = {**OWNER_PARAMS, "che_do_tin_hieu": "bb_rsi30"}
+    config.chien_luoc_config_path().write_text(json.dumps(params), encoding="utf-8")
+    danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
+
+    class Nguon:
+        nguon = "mẫu"
+
+        def gia_hien_tai(self, ma):
+            return {"gia": 90_000}
+
+        def lich_su(self, ma, tu, den):
+            cuoi = datetime(2026, 12, 18).date()
+            return [{"ngay": (cuoi - timedelta(days=i)).isoformat(), "dong": 100_000}
+                    for i in range(27, -1, -1) if (cuoi - timedelta(days=i)).weekday() < 5]
+
+    item, = web._tai_du_lieu_vong_doi(Nguon(), now)["dang_giu"]
+    assert item["gia_hien_tai"] == 90_000
+    assert item["bb_tren"] == 100_000 and item["rsi"] == 100
+
+
 def test_vong_doi_hien_thi_dung_tu_bang_vong_doi_va_replay(web_srv, monkeypatch):
     config.chien_luoc_config_path().write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
 
@@ -530,17 +605,18 @@ def test_chien_luoc_mac_dinh_tat_luu_va_giu_quy_tac_khac(web_srv):
     )
     assert st_bad == 400
 
-    # Lưu cấu hình hợp lệ
+    # Lưu cấu hình hợp lệ (mặc định mới bb_rsi30, có thể đổi sang bb_add15)
     st_ok, _, _ = _req(
         web_srv,
         "POST",
         "/chien-luoc/luu",
         body={
             "csrf_token": web_srv.csrf_token,
+            "che_do_tin_hieu": "bb_add15",
             "muc_chot_loi_pct": "10",
-            "muc_mua_them_pct": "10",
+            "muc_mua_them_pct": "15",
             "dung_sai_hoa_von_pct": "0",
-            "so_lan_mua_them_toi_da": "3",
+            "so_lan_mua_them_toi_da": "2",
             "so_luong_moi_phan": "100",
             "kieu_gia_von_sau_ban": "binh_quan",
             "phi_mua": "0.0015",
@@ -552,6 +628,9 @@ def test_chien_luoc_mac_dinh_tat_luu_va_giu_quy_tac_khac(web_srv):
     assert st_ok == 303
     cfg = vong_doi.doc_cau_hinh_chien_luoc()
     assert cfg is not None and cfg.so_luong_moi_phan == 100
+    assert cfg.che_do_tin_hieu == "bb_add15"
+    assert cfg.muc_mua_them_pct == 15.0
+    assert cfg.so_lan_mua_them_toi_da == 2
 
     # Tắt quy tắc vòng đời nhưng giữ nguyên quy_tac_khac
     st_off, _, _ = _req(

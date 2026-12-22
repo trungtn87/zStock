@@ -1,5 +1,7 @@
-"""Chỉ báo kỹ thuật thuần Python: RSI, MACD, MA, ATR."""
+"""Chỉ báo kỹ thuật thuần Python: RSI, MACD, MA, ATR, Bollinger Bands."""
 from __future__ import annotations
+
+import math
 
 
 def sma(values: list[float], n: int) -> float | None:
@@ -57,6 +59,16 @@ def atr(highs: list[float], lows: list[float], closes: list[float], n: int = 14)
     return a
 
 
+def bollinger(closes: list[float], n: int = 20, k: float = 2.0) -> dict | None:
+    if len(closes) < n or n <= 0:
+        return None
+    win = closes[-n:]
+    mid = sum(win) / n
+    var = sum((c - mid) ** 2 for c in win) / n
+    sd = math.sqrt(max(0.0, var))
+    return {"middle": mid, "upper": mid + k * sd, "lower": mid - k * sd, "std": sd}
+
+
 def tat_ca(bars: list[dict]) -> dict:
     closes = [b["dong"] for b in bars]
     highs = [b["cao"] for b in bars]
@@ -66,9 +78,11 @@ def tat_ca(bars: list[dict]) -> dict:
         return None if x is None else round(x, 2)
 
     m = macd(closes)
+    bb = bollinger(closes)
     return {
         "rsi14": r(rsi(closes)),
         "macd": None if m is None else {k: r(v) for k, v in m.items()},
+        "bb20": None if bb is None else {k: r(v) for k, v in bb.items()},
         "ma20": r(sma(closes, 20)),
         "ma50": r(sma(closes, 50)),
         "ma200": r(sma(closes, 200)),
