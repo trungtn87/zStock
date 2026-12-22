@@ -23,11 +23,10 @@ OWNER_PARAMS = {
     "muc_mua_them_pct": 10.0,
     "dung_sai_hoa_von_pct": 0.0,
     "so_lan_mua_them_toi_da": 3,
-    "ty_le_von_moi_phan": 1.0,
+    "so_luong_moi_phan": 100,
     "phi_mua": 0.0015,
     "phi_ban": 0.0015,
     "thue_ban": 0.0010,
-    "von_toi_da_moi_ma_vnd": 40_000_000,
 }
 
 
@@ -90,11 +89,10 @@ def test_file_mau_chien_luoc_dung_tham_so_owner_chot():
     assert cfg.muc_mua_them_pct == 10.0
     assert cfg.dung_sai_hoa_von_pct == 0.0
     assert cfg.so_lan_mua_them_toi_da == 3
-    assert cfg.ty_le_von_moi_phan == 1.0
+    assert cfg.so_luong_moi_phan == 100
     assert cfg.phi_mua == 0.0015
     assert cfg.phi_ban == 0.0015
     assert cfg.thue_ban == 0.0010
-    assert cfg.von_toi_da_moi_ma_vnd is None  # KHÔNG được đoán số
 
 
 def test_migration_an_toan_tao_bang_vong_doi_cho_db_cu(tmp_path):
@@ -205,36 +203,27 @@ def test_mac_dinh_tat_va_thieu_cau_hinh_khong_chay(monkeypatch, caplog):
     assert r_eod["so_quy_tac"] == 0 and r_eod["da_bao"] == 0
 
 
-def test_chua_dien_von_toi_da_khong_bao_mua_them_va_ghi_log(monkeypatch, caplog):
-    danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
-    _bat_quy_tac(params={**OWNER_PARAMS, "von_toi_da_moi_ma_vnd": None})
+def test_mua_them_khong_gioi_han_von_voi_100_co_phieu(monkeypatch):
+    # Giá cao bất kỳ (ví dụ 500,000/cp = 50tr/phần, 4 phần = 200tr): vẫn báo MUA THÊM vì không giới hạn vốn
+    danh_muc.ghi_giao_dich("FPT", "mua", 100, 500_000, "2026-01-02")
+    _bat_quy_tac(params=OWNER_PARAMS)
     now = datetime(2026, 12, 22, 10, 0)
 
-    # Giảm -15% -> không báo mua thêm vì chưa có hạn mức
-    monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 85_000.0}))
-    with caplog.at_level(logging.WARNING):
-        r = theo_doi.chay(now)
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 440_000.0}))
+    r = theo_doi.chay(now)
     assert r["vong_doi_bat"] is True
-    assert r["da_bao_vong_doi"] == 0
-    assert "von_toi_da_moi_ma_vnd" in caplog.text
-    assert _doc_outbox() == []
-
-    # Tăng +12% -> vẫn báo CHỐT HẾT bình thường
-    monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 112_000.0}))
-    r2 = theo_doi.chay(now)
-    assert r2["da_bao_vong_doi"] == 1
-    assert "CHỐT HẾT" in _doc_outbox()[0]["tieu_de"]
+    assert r["da_bao_vong_doi"] == 1
+    assert "MUA THÊM" in _doc_outbox()[0]["tieu_de"]
 
 
-def test_vuot_han_muc_von_toi_da_khong_bao_mua_them(monkeypatch, caplog):
-    # Phần 1 = 20tr, hạn mức = 30tr -> thêm 1 phần nữa là 40tr > 30tr -> chặn báo mua thêm
-    danh_muc.ghi_giao_dich("FPT", "mua", 200, 100_000, "2026-01-02")
-    _bat_quy_tac(params={**OWNER_PARAMS, "von_toi_da_moi_ma_vnd": 30_000_000})
+def test_so_luong_moi_phan_khong_hop_le_thi_khong_chay(monkeypatch, caplog):
+    danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
+    _bat_quy_tac(params={**OWNER_PARAMS, "so_luong_moi_phan": 0})
     monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 85_000.0}))
     with caplog.at_level(logging.WARNING):
         r = theo_doi.chay(datetime(2026, 12, 22, 10, 0))
-    assert r["da_bao_vong_doi"] == 0
-    assert "vượt hạn mức" in caplog.text.lower()
+    assert r["vong_doi_bat"] is False and r["da_bao_vong_doi"] == 0
+    assert "so_luong_moi_phan" in caplog.text
 
 
 def test_chot_ngay_khi_tang_du_10_pct_sau_phi_thue(monkeypatch):
@@ -407,7 +396,7 @@ def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch):
     monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
     danh_muc.ghi_giao_dich("FPT", "mua", 345, 100_000, "2026-01-02")
     danh_muc.ghi_giao_dich("HPG", "mua", 789, 25_000, "2026-01-02")
-    _bat_quy_tac(params={**OWNER_PARAMS, "von_toi_da_moi_ma_vnd": 200_000_000})
+    _bat_quy_tac(params=OWNER_PARAMS)
 
     sent_discord: list[str] = []
 
@@ -509,12 +498,11 @@ def test_khop_live_va_backtest_tren_kich_ban_gia_co_dinh():
         muc_mua_them_pct=10.0,
         dung_sai_hoa_von_pct=0.0,
         so_lan_mua_them_toi_da=3,
-        ty_le_von_moi_phan=1.0,
+        so_luong_moi_phan=100,
         kieu_gia_von_sau_ban="binh_quan",
         phi_mua=0.0015,
         phi_ban=0.0015,
         thue_ban=0.0010,
-        von_toi_da_moi_ma_vnd=40_000_000.0,
     )
     qt = vong_doi.ChienLuocVongDoi(live_cfg)
 
