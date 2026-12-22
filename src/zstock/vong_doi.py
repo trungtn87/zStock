@@ -174,7 +174,10 @@ def suy_ra_vong_doi(rows) -> dict[str, dict]:
 
     - Duyệt giao dịch theo thứ tự `(ngay, id)` khớp `db.replay()`.
     - Mua khi chưa giữ cp -> mở vòng đời mới (phần 1).
-    - Mua khi đang giữ cp -> thêm phần mới.
+    - Các lần mua cùng mã, cùng ngày, không có lần bán mã đó xen giữa
+      -> gộp vào phần mới nhất, giữ ngày và ID lần đầu, tính giá mua
+      bình quân gia quyền của phần.
+    - Mua khác ngày hoặc sau khi bán một phần -> thêm phần mới.
     - Bán -> trừ dần từ phần mới nhất trước (LIFO về số lượng phần),
       nhưng giá vốn còn lại tính theo bình quân gia quyền (`binh_quan`),
       khớp chính xác `db.replay()`.
@@ -183,6 +186,7 @@ def suy_ra_vong_doi(rows) -> dict[str, dict]:
     state = defaultdict(
         lambda: {
             "lots": [],
+            "ngay_co_the_gop": None,
             "so_luong": 0,
             "von": 0.0,
             "da_chot": 0.0,
@@ -198,34 +202,40 @@ def suy_ra_vong_doi(rows) -> dict[str, dict]:
         gia = float(r["gia"])
 
         if r["mua_ban"] == "mua":
-            if p["so_luong"] == 0:
-                p["lots"] = []
-                p["tong_lan_mua_them"] = 0
+            if p["ngay_co_the_gop"] == r["ngay"]:
+                last = p["lots"][-1]
+                last["so_luong"] += sl
+                last["von_goc"] += sl * gia
+                last["gia_mua"] = last["von_goc"] / last["so_luong"]
             else:
-                p["tong_lan_mua_them"] += 1
+                if p["so_luong"] > 0:
+                    p["tong_lan_mua_them"] += 1
+                p["lots"].append(
+                    {
+                        "phan": len(p["lots"]) + 1,
+                        "so_luong": sl,
+                        "gia_mua": gia,
+                        "von_goc": sl * gia,
+                        "von": sl * gia,
+                        "ngay": r["ngay"],
+                        "gd_id": r["id"],
+                    }
+                )
+                p["ngay_co_the_gop"] = r["ngay"]
             p["so_luong"] += sl
             p["von"] += sl * gia
-            p["lots"].append(
-                {
-                    "phan": len(p["lots"]) + 1,
-                    "so_luong": sl,
-                    "gia_mua": gia,
-                    "von_goc": sl * gia,
-                    "von": sl * gia,
-                    "ngay": r["ngay"],
-                    "gd_id": r["id"],
-                }
-            )
             tb = p["von"] / p["so_luong"]
             for lt in p["lots"]:
                 lt["von"] = lt["so_luong"] * tb
         else:
+            p["ngay_co_the_gop"] = None
             if sl > p["so_luong"]:
                 raise ValueError(
                     f"Bán {sl} {ma} nhưng chỉ đang giữ {p['so_luong']} tại {r['ngay']}"
                 )
             tb = p["von"] / p["so_luong"]
             p["da_chot"] += (gia - tb) * sl
+            # Không ép vốn về 0 khi bán hết để khớp cả sai số làm tròn của db.replay().
             p["von"] -= tb * sl
             p["so_luong"] -= sl
 
@@ -240,7 +250,6 @@ def suy_ra_vong_doi(rows) -> dict[str, dict]:
                     con_can_tru = 0
 
             if p["so_luong"] == 0:
-                p["von"] = 0.0
                 p["lots"] = []
                 p["tong_lan_mua_them"] = 0
                 p["so_vong_da_dong"] += 1

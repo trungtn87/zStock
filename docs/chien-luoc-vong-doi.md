@@ -106,11 +106,12 @@ Giả sử 1 phần = `100` cổ phiếu (bỏ qua phí để minh hoạ rõ):
 ## 6. Đề xuất thiết kế Phần A & mẫu `chien_luoc.json` (chưa bật mặc định)
 
 ### 6.1. Theo dõi từng phần (lot) — ít phiền nhất cho Owner
-- **Tự suy ra từ bảng `giao_dich` sẵn có** (không bắt Owner nhập lại dữ liệu cũ):
+- **Tự suy ra từ bảng `giao_dich` sẵn có** theo thứ tự `(ngay, id)`, xét riêng từng mã.
   - Mua khi đang không giữ cp (`so_luong == 0`) → mở vòng đời mới (`phan = 1`).
-  - Mua khi đang giữ cp → tự thêm phần mới (`mua_them`, `phan = len(lots) + 1`).
-  - Bán 1 phần → gỡ phần mới nhất (LIFO) hoặc giảm tỷ lệ theo `replay()` tuỳ cách Owner chọn ở Mục 5.
-  - Bán hết (`so_luong == 0`) → đóng vòng đời hiện tại.
+  - Mua cùng ngày với phần mới nhất và không có lần bán mã đó xen giữa → gộp vào phần này. Cộng số lượng và vốn gốc, tính giá mua bình quân gia quyền (`von_goc / so_luong`), giữ ngày và ID của lần khớp đầu tiên. Số phần và số lần mua thêm giữ nguyên.
+  - Mua khác ngày hoặc mua lại sau khi bán một phần → thêm phần mới (`phan = len(lots) + 1`).
+  - Bán → trừ số lượng từ phần mới nhất trước (LIFO), giữ giá vốn bình quân theo `db.replay()`. Bán hết → đóng vòng đời hiện tại, mua lại cùng ngày vẫn mở vòng mới.
+- **Giới hạn** của cách gộp theo ngày là hai lần mua thêm riêng biệt cùng mã trong một ngày cũng chỉ tính một phần nếu không bán mã đó xen giữa.
 - Bổ sung bảng SQLite `vong_doi` (chỉ thêm khi làm Phần A+C, kèm `migrate()` an toàn): `(ma PRIMARY KEY, buoc, so_phan, gv_bq, von_da_dung, moc_chot, moc_mua_them, moc_hoa_von, cap_nhat_luc)`.
 
 ### 6.2. Mẫu `chien_luoc.json` (mọi giá trị ghi rõ **"chờ Owner xác nhận"**)

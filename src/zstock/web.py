@@ -9,6 +9,7 @@ Bảo mật bắt buộc:
 from __future__ import annotations
 
 import json
+import math
 import os
 import secrets
 import subprocess
@@ -288,7 +289,7 @@ def _tai_du_lieu_vong_doi(prov) -> dict[str, Any]:
 
     for ma in sorted(rep.keys()):
         p = rep[ma]
-        info = suy_ra.get(ma, {})
+        info = suy_ra[ma]
         vd_row = rows_vd.get(ma)
 
         if p["so_luong"] <= 0:
@@ -303,23 +304,17 @@ def _tai_du_lieu_vong_doi(prov) -> dict[str, Any]:
             )
             continue
 
-        so_phan = int(vd_row["so_phan"]) if vd_row else int(info.get("so_phan", 0))
-        so_lan_mt = (
-            int(vd_row["so_lan_mua_them"])
-            if vd_row
-            else int(info.get("so_lan_mua_them", 0))
-        )
-        gv_bq = float(vd_row["gv_bq"]) if vd_row and vd_row["gv_bq"] > 0 else (p["von"] / p["so_luong"])
-        buoc = str(vd_row["buoc"]) if vd_row else str(info.get("buoc", ""))
-
-        moc_chot = vd_row.get("moc_chot") if vd_row else None
-        moc_hoa_von = vd_row.get("moc_hoa_von") if vd_row else None
-        moc_mua_them = vd_row.get("moc_mua_them") if vd_row else None
-        if cfg is not None and moc_chot is None:
-            moc_tinh = vong_doi.tinh_cac_moc(gv_bq, so_phan, cfg)
-            moc_chot = moc_tinh["moc_chot"]
-            moc_hoa_von = moc_tinh["moc_hoa_von"]
-            moc_mua_them = moc_tinh["moc_mua_them"]
+        # Bảng cũ có thể vẫn đếm mỗi lần khớp là một phần cho tới lần đồng bộ sau.
+        so_phan = info["so_phan"]
+        so_lan_mt = info["so_lan_mua_them"]
+        gv_bq = info["gv_bq"]
+        buoc = info["buoc"]
+        if cfg is not None:
+            moc = vong_doi.tinh_cac_moc(gv_bq, so_phan, cfg)
+        elif vd_row and vd_row["so_phan"] == so_phan and math.isclose(vd_row["gv_bq"], gv_bq):
+            moc = vd_row
+        else:
+            moc = {}
 
         gia, nguon, err = _lay_gia_an_toan(ma, prov)
         lai_lo_rong_pct = (
@@ -340,12 +335,12 @@ def _tai_du_lieu_vong_doi(prov) -> dict[str, Any]:
                 "nguon": nguon,
                 "loi_gia": err,
                 "lai_lo_rong_pct": lai_lo_rong_pct,
-                "moc_chot": moc_chot,
-                "moc_hoa_von": moc_hoa_von,
-                "moc_mua_them": moc_mua_them,
+                "moc_chot": moc.get("moc_chot"),
+                "moc_hoa_von": moc.get("moc_hoa_von"),
+                "moc_mua_them": moc.get("moc_mua_them"),
                 "tin_hieu_cuoi": vd_row.get("tin_hieu_cuoi") if vd_row else None,
                 "cap_nhat_luc": vd_row.get("cap_nhat_luc") if vd_row else None,
-                "lots": info.get("lots", []),
+                "lots": info["lots"],
             }
         )
 
