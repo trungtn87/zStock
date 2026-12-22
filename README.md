@@ -111,7 +111,7 @@ Giao diện web chạy cục bộ trên PC (HTML/CSS thuần, tiếng Việt, ch
 - **Các trang:**
   - `/` **Danh mục:** vị thế, số lượng, giá vốn BQ, giá hiện tại, lãi/lỗ (VND & %), tỷ trọng, nguồn giá.
   - `/vong-doi` **Danh mục theo vòng đời:** từng phần (lot), số lần mua thêm, giá vốn BQ, % lãi/lỗ sau phí/thuế, bước hiện tại, các mốc kế tiếp từ bảng `vong_doi` và `db.replay()`.
-  - `/giao-dich` **Giao dịch:** form nhập mua/bán (kiểm tra bằng `db.replay()`), lịch sử giao dịch. Sửa/xoá giao dịch chưa mở vì `db.py` chưa có hàm sửa/xoá an toàn.
+  - `/giao-dich` **Giao dịch:** form nhập mua/bán, sửa và xoá có bước xác nhận (`/giao-dich/sua`, `/giao-dich/xoa`). Trước mỗi lần sửa/xoá tự sao lưu file DB vào `data_dir()/backups/`, kiểm tra lại `db.replay()` trong transaction, tính lại bảng `vong_doi` và xoá cờ chống lặp `trang_thai_quy_tac` (không gửi thông báo, không thêm công cụ MCP sửa/xoá).
   - `/theo-doi` **Danh sách theo dõi:** xem/thêm/xoá (dùng `them_theo_doi`/`xoa_theo_doi`, xác minh mã qua nguồn giá).
   - `/canh-bao` **Cảnh báo giá:** xem/thêm/xoá (dùng hàm sẵn của `danh_muc.py`/`db.py`).
   - `/chien-luoc` **Cấu hình chiến lược:** bật/tắt `chien_luoc_vong_doi` trong `quy_tac.json` (mặc định Đang TẮT) và chỉnh `chien_luoc.json` (đã cập nhật theo PR #9: dùng `so_luong_moi_phan`, không còn `von_toi_da_moi_ma_vnd`).

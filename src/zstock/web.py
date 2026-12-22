@@ -16,6 +16,7 @@ import sys
 from datetime import date, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
@@ -757,6 +758,55 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/giao-dich/sua":
+            gd_id_raw = qs.get("id", "").strip()
+            try:
+                gd_id = int(gd_id_raw)
+            except ValueError:
+                self._send_error_html(404, f"ID giao dịch không hợp lệ: {gd_id_raw!r}")
+                return
+            gd = db.lay_giao_dich(gd_id)
+            if gd is None:
+                self._send_error_html(404, f"Không tìm thấy giao dịch #{gd_id}.")
+                return
+            form_init = {
+                "mua_ban": gd["mua_ban"],
+                "ma": gd["ma"],
+                "so_luong": str(gd["so_luong"]),
+                "gia": str(gd["gia"]),
+                "ngay": gd["ngay"],
+            }
+            self._render(
+                title=f"Sửa giao dịch #{gd['id']}",
+                active_nav="giao_dich",
+                body_html=web_ui.render_sua_giao_dich({"gd": gd, "form": form_init}, self.server.csrf_token),
+                prov=prov,
+                msg_ok=msg_ok,
+                msg_warn=msg_warn,
+            )
+            return
+
+        if path == "/giao-dich/xoa":
+            gd_id_raw = qs.get("id", "").strip()
+            try:
+                gd_id = int(gd_id_raw)
+            except ValueError:
+                self._send_error_html(404, f"ID giao dịch không hợp lệ: {gd_id_raw!r}")
+                return
+            gd = db.lay_giao_dich(gd_id)
+            if gd is None:
+                self._send_error_html(404, f"Không tìm thấy giao dịch #{gd_id}.")
+                return
+            self._render(
+                title=f"Xác nhận xoá giao dịch #{gd['id']}",
+                active_nav="giao_dich",
+                body_html=web_ui.render_xac_nhan_xoa_giao_dich(gd, self.server.csrf_token),
+                prov=prov,
+                msg_ok=msg_ok,
+                msg_warn=msg_warn,
+            )
+            return
+
         if path == "/theo-doi":
             data = _tai_du_lieu_theo_doi(prov)
             self._render(
@@ -867,6 +917,70 @@ class _Handler(BaseHTTPRequestHandler):
                     title="Giao dịch",
                     active_nav="giao_dich",
                     body_html=web_ui.render_giao_dich(data, self.server.csrf_token),
+                    prov=prov,
+                    msg_err=str(e),
+                )
+            return
+
+        if path == "/giao-dich/sua":
+            gd_id = None
+            try:
+                gd_id = _parse_int_field(form, "id", "ID giao dịch")
+                mua_ban = form.get("mua_ban", "").strip()
+                ma = form.get("ma", "").strip()
+                so_luong = _parse_int_field(form, "so_luong", "Số lượng")
+                gia = _parse_float_field(form, "gia", "Giá khớp")
+                ngay = form.get("ngay", "").strip()
+                kq = db.sua_giao_dich(gd_id, ma, mua_ban, so_luong, gia, ngay)
+                ten_bk = Path(kq["ban_sao_luu"]).name
+                nhan = "mua" if kq["mua_ban"] == "mua" else "bán"
+                self._redirect(
+                    "/giao-dich",
+                    msg_ok=(
+                        f"Đã sửa giao dịch #{kq['id']} ({nhan} {kq['so_luong']:,} {kq['ma']} "
+                        f"giá {kq['gia']:,.0f} ngày {kq['ngay']}). Bản sao lưu: {ten_bk}."
+                    ),
+                )
+            except ValueError as e:
+                gd_cur = db.lay_giao_dich(gd_id) if gd_id is not None else None
+                if gd_cur is None:
+                    self._send_error_html(404, str(e))
+                    return
+                self._render(
+                    status=400,
+                    title=f"Sửa giao dịch #{gd_cur['id']}",
+                    active_nav="giao_dich",
+                    body_html=web_ui.render_sua_giao_dich({"gd": gd_cur, "form": form}, self.server.csrf_token),
+                    prov=prov,
+                    msg_err=str(e),
+                )
+            return
+
+        if path == "/giao-dich/xoa":
+            gd_id = None
+            try:
+                gd_id = _parse_int_field(form, "id", "ID giao dịch")
+                kq = db.xoa_giao_dich(gd_id)
+                dx = kq["da_xoa"]
+                ten_bk = Path(kq["ban_sao_luu"]).name
+                nhan = "mua" if dx["mua_ban"] == "mua" else "bán"
+                self._redirect(
+                    "/giao-dich",
+                    msg_ok=(
+                        f"Đã xoá giao dịch #{dx['id']} ({nhan} {dx['so_luong']:,} {dx['ma']} "
+                        f"giá {dx['gia']:,.0f} ngày {dx['ngay']}). Bản sao lưu: {ten_bk}."
+                    ),
+                )
+            except ValueError as e:
+                gd_cur = db.lay_giao_dich(gd_id) if gd_id is not None else None
+                if gd_cur is None:
+                    self._send_error_html(404, str(e))
+                    return
+                self._render(
+                    status=400,
+                    title=f"Xác nhận xoá giao dịch #{gd_cur['id']}",
+                    active_nav="giao_dich",
+                    body_html=web_ui.render_xac_nhan_xoa_giao_dich(gd_cur, self.server.csrf_token),
                     prov=prov,
                     msg_err=str(e),
                 )

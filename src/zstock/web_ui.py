@@ -314,8 +314,15 @@ tbody tr:hover { background: #f9fbff; }
 }
 .btn-primary { background: var(--primary); color: #ffffff; }
 .btn-primary:hover { background: var(--primary-hover); }
+.btn-secondary { background: #ffffff; color: var(--text); border-color: #cbd5e1; text-decoration: none; }
+.btn-secondary:hover { background: var(--surface-alt); text-decoration: none; }
 .btn-danger { background: #ffffff; color: var(--neg); border-color: #fecaca; padding: 5px 10px; font-size: 12px; }
-.btn-danger:hover { background: var(--neg-bg); }
+.btn-danger:hover { background: var(--neg-bg); text-decoration: none; }
+.btn-danger-solid { background: var(--neg); color: #ffffff; border-color: var(--neg); }
+.btn-danger-solid:hover { background: #991b1b; text-decoration: none; }
+.btn-sm { padding: 5px 10px; font-size: 12px; }
+.actions-cell { display: flex; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+.form-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 .btn-toggle-on { background: var(--pos); color: #ffffff; }
 .btn-toggle-off { background: #475569; color: #ffffff; }
 .inline-form { display: inline; margin: 0; }
@@ -750,13 +757,18 @@ def render_giao_dich(data: dict[str, Any], csrf_token: str) -> str:
                 f'<td class="num">{_fmt_gia(r["gia"])}</td>'
                 f'<td class="num">{_fmt_vnd(tong)}</td>'
                 f'<td class="muted">{_e(r["tao_luc"])}</td>'
+                '<td class="num">'
+                '<div class="actions-cell">'
+                f'<a class="btn btn-secondary btn-sm" href="/giao-dich/sua?id={r["id"]}">Sửa</a>'
+                f'<a class="btn btn-danger btn-sm" href="/giao-dich/xoa?id={r["id"]}">Xoá</a>'
+                "</div></td>"
                 "</tr>"
             )
         tbl = (
             '<div class="table-wrap"><table>'
             "<thead><tr><th>ID</th><th>Ngày</th><th>Mã</th><th>Loại</th>"
             "<th class=\"num\">Số lượng</th><th class=\"num\">Giá (VND)</th>"
-            "<th class=\"num\">Thành tiền</th><th>Ghi lúc</th></tr></thead>"
+            "<th class=\"num\">Thành tiền</th><th>Ghi lúc</th><th class=\"num\">Thao tác</th></tr></thead>"
             f'<tbody>{"".join(tr)}</tbody></table></div>'
         )
     else:
@@ -801,7 +813,8 @@ def render_giao_dich(data: dict[str, Any], csrf_token: str) -> str:
   </form>
   <p class="help-text">
     Hệ thống kiểm tra bằng đúng logic <code>db.replay()</code>: nếu bán quá số cổ phiếu đang giữ tại ngày đó sẽ bị từ chối và không ghi vào DB.
-    <strong>Lưu ý:</strong> Chức năng sửa/xoá giao dịch chưa mở trên web vì <code>db.py</code> hiện chưa có hàm sửa/xoá an toàn (đã ghi rõ trong báo cáo).
+    Trước mỗi lần <strong>Sửa</strong> hoặc <strong>Xoá</strong>, hệ thống tự động sao lưu file DB vào thư mục <code>backups/</code>,
+    kiểm tra lại toàn bộ chuỗi giao dịch, tính lại bảng <code>vong_doi</code> và đặt lại cờ chống lặp (không gửi thông báo).
   </p>
 </div>
 <div class="card">
@@ -809,6 +822,109 @@ def render_giao_dich(data: dict[str, Any], csrf_token: str) -> str:
     <h2 class="card-title">Lịch sử giao dịch gần đây ({len(rows_gd)})</h2>
   </div>
   {tbl}
+</div>
+"""
+
+
+def render_sua_giao_dich(data: dict[str, Any], csrf_token: str) -> str:
+    gd = data["gd"]
+    form = data["form"]
+    sel_mua = "selected" if form.get("mua_ban", gd["mua_ban"]) == "mua" else ""
+    sel_ban = "selected" if form.get("mua_ban", gd["mua_ban"]) == "ban" else ""
+    loai_goc = "MUA" if gd["mua_ban"] == "mua" else "BÁN"
+
+    return f"""
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">Sửa giao dịch #{gd["id"]}</h2>
+      <div class="help-text">
+        Bản gốc: <strong>{_e(gd["ma"])}</strong> · {loai_goc} ·
+        {_fmt_num(gd["so_luong"])} cp · giá {_fmt_gia(gd["gia"])} · ngày {_e(gd["ngay"])}
+      </div>
+    </div>
+    <a class="btn btn-secondary btn-sm" href="/giao-dich">Quay lại danh sách</a>
+  </div>
+  <form method="post" action="/giao-dich/sua">
+    {_csrf_input(csrf_token)}
+    <input type="hidden" name="id" value="{gd["id"]}">
+    <div class="form-grid">
+      <div class="field">
+        <label for="mua_ban">Loại giao dịch</label>
+        <select id="mua_ban" name="mua_ban">
+          <option value="mua" {sel_mua}>Mua</option>
+          <option value="ban" {sel_ban}>Bán</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="ma">Mã cổ phiếu</label>
+        <input id="ma" name="ma" type="text" required value="{_e(form.get("ma", gd["ma"]))}">
+      </div>
+      <div class="field">
+        <label for="so_luong">Số lượng</label>
+        <input id="so_luong" name="so_luong" type="number" min="1" step="1" required value="{_e(form.get("so_luong", gd["so_luong"]))}">
+      </div>
+      <div class="field">
+        <label for="gia">Giá khớp (VND/cp)</label>
+        <input id="gia" name="gia" type="number" min="0.01" step="any" required value="{_e(form.get("gia", gd["gia"]))}">
+      </div>
+      <div class="field">
+        <label for="ngay">Ngày giao dịch</label>
+        <input id="ngay" name="ngay" type="date" required value="{_e(form.get("ngay", gd["ngay"]))}">
+      </div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Lưu thay đổi</button>
+      <a class="btn btn-secondary" href="/giao-dich">Huỷ / Quay lại</a>
+    </div>
+  </form>
+  <p class="help-text">
+    Khi lưu: hệ thống tự sao lưu DB, kiểm tra lại <code>db.replay()</code> trên toàn bộ giao dịch sau khi sửa,
+    tính lại <code>vong_doi</code> và xoá cờ chống lặp của các mã liên quan (kể cả mã cũ và mã mới nếu bạn đổi mã).
+    Không gửi thông báo trong lúc sửa.
+  </p>
+</div>
+"""
+
+
+def render_xac_nhan_xoa_giao_dich(gd: dict[str, Any], csrf_token: str) -> str:
+    loai_cls = "badge-on" if gd["mua_ban"] == "mua" else "badge-warn"
+    loai_txt = "MUA" if gd["mua_ban"] == "mua" else "BÁN"
+    thanh_tien = gd["so_luong"] * gd["gia"]
+
+    return f"""
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">Xác nhận xoá giao dịch #{gd["id"]}</h2>
+    <a class="btn btn-secondary btn-sm" href="/giao-dich">Quay lại danh sách</a>
+  </div>
+  <div class="banner banner-warn">
+    <strong>Vui lòng kiểm tra kỹ trước khi xoá.</strong>
+    Hệ thống sẽ tự động sao lưu file DB trước khi xoá, kiểm tra lại <code>db.replay()</code> (nếu làm các lệnh bán sau bị bán quá thì sẽ từ chối và không đổi gì),
+    tính lại bảng <code>vong_doi</code> và xoá cờ chống lặp của mã <strong>{_e(gd["ma"])}</strong>.
+  </div>
+  <div class="table-wrap">
+    <table class="kv-table">
+      <tbody>
+        <tr><th>ID giao dịch</th><td class="mono">#{gd["id"]}</td></tr>
+        <tr><th>Mã cổ phiếu</th><td><strong>{_e(gd["ma"])}</strong></td></tr>
+        <tr><th>Loại giao dịch</th><td><span class="badge {loai_cls}">{loai_txt}</span></td></tr>
+        <tr><th>Số lượng</th><td><strong>{_fmt_num(gd["so_luong"])}</strong> cổ phiếu</td></tr>
+        <tr><th>Giá khớp (VND/cp)</th><td><strong>{_fmt_gia(gd["gia"])}</strong></td></tr>
+        <tr><th>Thành tiền</th><td>{_fmt_vnd(thanh_tien)}</td></tr>
+        <tr><th>Ngày giao dịch</th><td><strong>{_e(gd["ngay"])}</strong></td></tr>
+        <tr><th>Ghi lúc</th><td class="muted">{_e(gd.get("tao_luc") or "—")}</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <form method="post" action="/giao-dich/xoa">
+    {_csrf_input(csrf_token)}
+    <input type="hidden" name="id" value="{gd["id"]}">
+    <div class="form-actions">
+      <button type="submit" class="btn btn-danger-solid">Xác nhận xoá giao dịch</button>
+      <a class="btn btn-secondary" href="/giao-dich">Huỷ / Quay lại</a>
+    </div>
+  </form>
 </div>
 """
 

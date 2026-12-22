@@ -43,3 +43,9 @@ def rate_limit_path() -> Path:
 
 def notify_log_path() -> Path:
     return data_dir() / "notify_log.jsonl"
+
+
+def backup_dir() -> Path:
+    p = data_dir() / "backups"
+    p.mkdir(parents=True, exist_ok=True)
+    return p

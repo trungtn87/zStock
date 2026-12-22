@@ -33,6 +33,8 @@ OWNER_PARAMS = {
 
 ALL_WRITE_ROUTES = (
     "/giao-dich",
+    "/giao-dich/sua",
+    "/giao-dich/xoa",
     "/canh-bao/them",
     "/canh-bao/xoa",
     "/theo-doi/them",
@@ -519,3 +521,221 @@ def test_theo_doi_help_khong_loi_cp1252():
         timeout=10,
     )
     assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+
+
+def _dat_co_chong_lap(ma: str, loai: str = "vong_doi:mua_them") -> None:
+    with db.connect() as conn:
+        quy_tac.ghi_trang_thai_tin_hieu(conn, ma, loai, True, datetime(2026, 12, 22, 10, 0))
+
+
+def _lay_backups() -> list:
+    bdir = config.backup_dir()
+    return sorted(bdir.glob("*.db"))
+
+
+def test_sua_giao_dich_hop_le_sao_luu_va_tinh_lai_vong_doi(web_srv, monkeypatch):
+    config.chien_luoc_config_path().write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
+    g1 = danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
+    danh_muc.ghi_giao_dich("FPT", "mua", 100, 90_000, "2026-01-05")
+    _dat_co_chong_lap("FPT", vong_doi.LOAI_MUA_THEM)
+
+    gui_calls = []
+    monkeypatch.setattr(notify, "gui", lambda *a, **kw: gui_calls.append((a, kw)))
+
+    # Trang GET danh sách có nút Sửa / Xoá; GET trang sửa hoạt động
+    st_list, _, body_list = _req(web_srv, "GET", "/giao-dich")
+    assert st_list == 200
+    assert f'/giao-dich/sua?id={g1["id"]}' in body_list
+    assert f'/giao-dich/xoa?id={g1["id"]}' in body_list
+    st_form, _, body_form = _req(web_srv, "GET", f'/giao-dich/sua?id={g1["id"]}')
+    assert st_form == 200 and f"Sửa giao dịch #{g1['id']}" in body_form
+
+    # Sửa giá lệnh mua 1 từ 100,000 -> 110,000 (GV BQ đổi từ 95,000 -> 100,000)
+    st, hdrs, _ = _req(
+        web_srv,
+        "POST",
+        "/giao-dich/sua",
+        body={
+            "csrf_token": web_srv.csrf_token,
+            "id": str(g1["id"]),
+            "mua_ban": "mua",
+            "ma": "FPT",
+            "so_luong": "100",
+            "gia": "110000",
+            "ngay": "2026-01-02",
+        },
+        headers={"Origin": f"http://127.0.0.1:{web_srv.bound_port}"},
+    )
+    assert st == 303 and hdrs["location"].startswith("/giao-dich?ok=")
+
+    # Kiểm tra DB, vong_doi, cờ chống lặp, không gửi thông báo
+    with db.connect() as conn:
+        gd_after = dict(conn.execute("SELECT * FROM giao_dich WHERE id = ?", (g1["id"],)).fetchone())
+        assert gd_after["gia"] == pytest.approx(110_000.0)
+        vd = dict(conn.execute("SELECT * FROM vong_doi WHERE ma = 'FPT'").fetchone())
+        assert vd["gv_bq"] == pytest.approx(100_000.0)
+        assert vd["so_phan"] == 2
+        assert conn.execute("SELECT COUNT(*) FROM trang_thai_quy_tac WHERE ma = 'FPT'").fetchone()[0] == 0
+
+    assert gui_calls == []
+    assert not config.notify_log_path().exists()
+    assert not config.outbox_path().exists()
+
+    # Bản sao lưu chứa đúng giá TRƯỚC khi sửa (100,000)
+    backups = _lay_backups()
+    assert len(backups) == 1
+    with db.connect(backups[0]) as bconn:
+        gd_old = dict(bconn.execute("SELECT * FROM giao_dich WHERE id = ?", (g1["id"],)).fetchone())
+        assert gd_old["gia"] == pytest.approx(100_000.0)
+
+
+def test_doi_ma_giao_dich_cap_nhat_vong_doi_va_xoa_co_ca_hai_ma(web_srv):
+    config.chien_luoc_config_path().write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
+    g1 = danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
+    danh_muc.ghi_giao_dich("HPG", "mua", 100, 25_000, "2026-01-03")
+    _dat_co_chong_lap("FPT", vong_doi.LOAI_MUA_THEM)
+    _dat_co_chong_lap("HPG", vong_doi.LOAI_CHOT_HET)
+
+    # Đổi mã FPT -> HPG
+    st, _, _ = _req(
+        web_srv,
+        "POST",
+        "/giao-dich/sua",
+        body={
+            "csrf_token": web_srv.csrf_token,
+            "id": str(g1["id"]),
+            "mua_ban": "mua",
+            "ma": "hpg",
+            "so_luong": "100",
+            "gia": "35000",
+            "ngay": "2026-01-02",
+        },
+    )
+    assert st == 303
+
+    with db.connect() as conn:
+        assert conn.execute("SELECT * FROM vong_doi WHERE ma = 'FPT'").fetchone() is None
+        vd_hpg = dict(conn.execute("SELECT * FROM vong_doi WHERE ma = 'HPG'").fetchone())
+        assert vd_hpg["so_luong"] == 200
+        assert vd_hpg["so_phan"] == 2
+        assert vd_hpg["gv_bq"] == pytest.approx(30_000.0)
+        assert conn.execute("SELECT COUNT(*) FROM trang_thai_quy_tac WHERE ma IN ('FPT', 'HPG')").fetchone()[0] == 0
+
+    assert len(_lay_backups()) == 1
+
+
+def test_xoa_giao_dich_can_xac_nhan_va_tinh_lai_vong_doi(web_srv, monkeypatch):
+    config.chien_luoc_config_path().write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
+    g1 = danh_muc.ghi_giao_dich("VCB", "mua", 100, 90_000, "2026-01-02")
+    _dat_co_chong_lap("VCB", vong_doi.LOAI_CHOT_HET)
+
+    gui_calls = []
+    monkeypatch.setattr(notify, "gui", lambda *a, **kw: gui_calls.append((a, kw)))
+
+    # GET trang xác nhận: hiện rõ mã, loại, số lượng, giá, ngày và KHÔNG xoá
+    st_cf, _, body_cf = _req(web_srv, "GET", f'/giao-dich/xoa?id={g1["id"]}')
+    assert st_cf == 200
+    assert "VCB" in body_cf
+    assert "MUA" in body_cf
+    assert "100" in body_cf
+    assert "90,000" in body_cf
+    assert "2026-01-02" in body_cf
+    assert db.lay_giao_dich(g1["id"]) is not None
+
+    # POST xác nhận xoá -> xoá sạch, dọn vong_doi & cờ chống lặp, có backup
+    st_del, hdrs_del, _ = _req(
+        web_srv,
+        "POST",
+        "/giao-dich/xoa",
+        body={"csrf_token": web_srv.csrf_token, "id": str(g1["id"])},
+    )
+    assert st_del == 303 and hdrs_del["location"].startswith("/giao-dich?ok=")
+    assert db.lay_giao_dich(g1["id"]) is None
+    with db.connect() as conn:
+        assert conn.execute("SELECT * FROM vong_doi WHERE ma = 'VCB'").fetchone() is None
+        assert conn.execute("SELECT COUNT(*) FROM trang_thai_quy_tac WHERE ma = 'VCB'").fetchone()[0] == 0
+    assert gui_calls == []
+    backups = _lay_backups()
+    assert len(backups) == 1
+    with db.connect(backups[0]) as bconn:
+        assert bconn.execute("SELECT COUNT(*) FROM giao_dich").fetchone()[0] == 1
+
+
+def test_xoa_hoac_sua_gay_ban_qua_bi_tu_choi_va_giu_nguyen_db(web_srv):
+    config.chien_luoc_config_path().write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
+    g_mua = danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
+    g_ban = danh_muc.ghi_giao_dich("FPT", "ban", 100, 110_000, "2026-01-10")
+    _dat_co_chong_lap("FPT", vong_doi.LOAI_CHOT_HET)
+
+    # 1. Xoá lệnh mua -> lệnh bán sau thành bán quá -> 400 + nêu giao dịch xung đột + không backup thừa
+    st_del, _, body_del = _req(
+        web_srv,
+        "POST",
+        "/giao-dich/xoa",
+        body={"csrf_token": web_srv.csrf_token, "id": str(g_mua["id"])},
+    )
+    assert st_del == 400
+    assert f"#{g_ban['id']}" in body_del
+    assert "chỉ đang giữ 0" in body_del
+    assert _lay_backups() == []
+
+    # 2. Sửa giảm số lượng lệnh mua (100 -> 50) -> 400
+    st_edit_sl, _, body_edit_sl = _req(
+        web_srv,
+        "POST",
+        "/giao-dich/sua",
+        body={
+            "csrf_token": web_srv.csrf_token,
+            "id": str(g_mua["id"]),
+            "mua_ban": "mua",
+            "ma": "FPT",
+            "so_luong": "50",
+            "gia": "100000",
+            "ngay": "2026-01-02",
+        },
+    )
+    assert st_edit_sl == 400
+    assert f"#{g_ban['id']}" in body_edit_sl
+
+    # 3. Đổi ngày lệnh mua sau ngày bán -> 400
+    st_edit_d, _, body_edit_d = _req(
+        web_srv,
+        "POST",
+        "/giao-dich/sua",
+        body={
+            "csrf_token": web_srv.csrf_token,
+            "id": str(g_mua["id"]),
+            "mua_ban": "mua",
+            "ma": "FPT",
+            "so_luong": "100",
+            "gia": "100000",
+            "ngay": "2026-01-15",
+        },
+    )
+    assert st_edit_d == 400
+    assert f"#{g_ban['id']}" in body_edit_d
+
+    # DB, vong_doi và cờ chống lặp giữ nguyên vẹn
+    assert db.lay_giao_dich(g_mua["id"])["so_luong"] == 100
+    assert db.lay_giao_dich(g_mua["id"])["ngay"] == "2026-01-02"
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM giao_dich").fetchone()[0] == 2
+        assert quy_tac.doc_trang_thai_tin_hieu(conn, "FPT", vong_doi.LOAI_CHOT_HET) is True
+    assert _lay_backups() == []
+
+
+def test_gioi_han_so_ban_sao_luu_va_khong_them_cong_cu_mcp():
+    import asyncio
+
+    g1 = danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
+    for i in range(5):
+        db.sua_giao_dich(g1["id"], "FPT", "mua", 100, 100_000 + i * 1000, "2026-01-02", giu_sao_luu=3)
+    backups = _lay_backups()
+    assert len(backups) == 3
+
+    tools = {t.name for t in asyncio.run(danh_muc.build().list_tools())}
+    assert tools == {
+        "xem_danh_muc", "lai_lo", "xem_canh_bao", "xem_theo_doi",
+        "ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao",
+        "them_theo_doi", "xoa_theo_doi",
+    }
