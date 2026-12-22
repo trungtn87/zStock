@@ -1,6 +1,6 @@
 # Nghiên cứu quy tắc cảnh báo cho Z Stock
 
-> **Trạng thái:** Tài liệu nghiên cứu & đề xuất (nhánh `docs/quy-tac-canh-bao`). **Chưa sửa code Z Stock.**
+> Các nhóm S, B, G bên dưới là phương án nghiên cứu. Xem [quy tắc vòng đời đang dùng](#quy-tắc-vòng-đời-đang-dùng) để đối chiếu với bộ canh giá.
 >
 > **Nguyên tắc bắt buộc:** Mọi thông báo do Z Stock phát ra đều phải kèm dòng:
 > **"tín hiệu theo quy tắc, không phải khuyến nghị đầu tư."**
@@ -223,6 +223,18 @@ Mọi thông báo đều có hậu tố cố định: `"Tín hiệu theo quy t�
 | **Chỉ số tài chính Vietcap IQ** | Chỉ lấy theo yêu cầu cho mã trong hai danh sách hoặc `loc_vn100` (giữ `TTL = 7 ngày`, `Crawl-delay 10s`) | Rất ít (~số mã trong danh sách Owner) | Không cần job đêm quét 100 mã VN100 nữa. |
 
 ---
+
+### Quy tắc vòng đời đang dùng
+
+Khi bật `chien_luoc_vong_doi` (mặc định tắt), bộ canh giá 5 phút xét các mã đang giữ. Các ngưỡng trong [file mẫu](../chien_luoc.example.json) tính sau phí và thuế.
+
+- **`bb_rsi30` (mặc định)** chốt khi giá ≥ BB trên (20, 2) và lãi ≥ 3%, hoặc khi lãi ≥ 25%. Mua thêm khi lỗ ≥ 5% và RSI(14) ≤ 30. Không cần chờ RSI cắt lên 30 như phương án nghiên cứu B3b.
+- **`bb_add15`** chốt như `bb_rsi30`. Mua thêm khi lỗ đạt `muc_mua_them_pct` (mẫu mới 15%).
+- **`co_dinh`** chốt và mua thêm theo hai ngưỡng phần trăm trong file. Để giữ cách cũ ±10%, thêm `"che_do_tin_hieu": "co_dinh"` và giữ hai ngưỡng ở 10.
+
+File cũ thiếu `che_do_tin_hieu` sẽ chuyển sang `bb_rsi30`. Số lần mua thêm tối đa (`so_lan_mua_them_toi_da`) giữ theo file cũ, dù mẫu mới đặt 2 lần.
+
+Giá hiện tại lấy từ `gia_hien_tai`. Lịch sử nến dùng để tính BB và RSI. Nếu thiếu chỉ báo, bộ canh vẫn xét các điều kiện chỉ cần giá, bao gồm trần chốt +25% trong hai chế độ BB. Web ghi rõ khi mốc chốt chỉ là mức trần. Xem thêm [cách tính mốc và thứ tự ưu tiên](chien-luoc-vong-doi.md).
 
 ### Chia cổ phiếu
 

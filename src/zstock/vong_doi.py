@@ -18,13 +18,23 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import db
+from . import db, indicators
 from .config import chien_luoc_config_path
 from .quy_tac import DuLieuMa, TinHieu
 
 log = logging.getLogger(__name__)
 
 TEN_QUY_TAC = "chien_luoc_vong_doi"
+
+CHE_DO_BB_RSI30 = "bb_rsi30"
+CHE_DO_BB_ADD15 = "bb_add15"
+CHE_DO_CO_DINH = "co_dinh"
+CHE_DO_MAC_DINH = CHE_DO_BB_RSI30
+CAC_CHE_DO_TIN_HIEU: tuple[str, ...] = (
+    CHE_DO_BB_RSI30,
+    CHE_DO_BB_ADD15,
+    CHE_DO_CO_DINH,
+)
 
 LOAI_CHOT_HET = "vong_doi:chot_het"
 LOAI_BAN_PHAN_CUOI = "vong_doi:ban_phan_cuoi"
@@ -61,6 +71,15 @@ class CauHinhVongDoi:
     phi_mua: float
     phi_ban: float
     thue_ban: float
+    che_do_tin_hieu: str = CHE_DO_MAC_DINH
+    bb_chu_ky: int = 20
+    bb_do_lech: float = 2.0
+    bb_lai_toi_thieu_pct: float = 3.0
+    chot_tran_pct: float = 25.0
+    rsi_chu_ky: int = 14
+    rsi_qua_ban: float = 30.0
+    rsi_lo_toi_thieu_pct: float = 5.0
+    decay_ngay_phien: int = 0
 
 
 def _la_so(val) -> bool:
@@ -149,6 +168,54 @@ def doc_cau_hinh_chien_luoc(path: Path | None = None) -> CauHinhVongDoi | None:
         log.warning("Tổng phi_ban + thue_ban phải < 1 — quy tắc %s không chạy.", TEN_QUY_TAC)
         return None
 
+    che_do = str(data.get("che_do_tin_hieu", CHE_DO_MAC_DINH) or CHE_DO_MAC_DINH).strip()
+    if che_do not in CAC_CHE_DO_TIN_HIEU:
+        log.warning(
+            "che_do_tin_hieu=%r không hợp lệ (hỗ trợ %s) — quy tắc %s không chạy.",
+            che_do, ", ".join(CAC_CHE_DO_TIN_HIEU), TEN_QUY_TAC,
+        )
+        return None
+
+    bb_chu_ky = data.get("bb_chu_ky", 20)
+    if not isinstance(bb_chu_ky, int) or isinstance(bb_chu_ky, bool) or bb_chu_ky < 2:
+        log.warning("bb_chu_ky không hợp lệ (%r) — quy tắc %s không chạy.", bb_chu_ky, TEN_QUY_TAC)
+        return None
+
+    bb_do_lech = data.get("bb_do_lech", 2.0)
+    if not _la_so(bb_do_lech) or float(bb_do_lech) <= 0:
+        log.warning("bb_do_lech không hợp lệ (%r) — quy tắc %s không chạy.", bb_do_lech, TEN_QUY_TAC)
+        return None
+
+    bb_lai_toi_thieu = data.get("bb_lai_toi_thieu_pct", 3.0)
+    if not _la_so(bb_lai_toi_thieu) or float(bb_lai_toi_thieu) < 0:
+        log.warning("bb_lai_toi_thieu_pct không hợp lệ (%r) — quy tắc %s không chạy.", bb_lai_toi_thieu, TEN_QUY_TAC)
+        return None
+
+    chot_tran = data.get("chot_tran_pct", 25.0)
+    if not _la_so(chot_tran) or float(chot_tran) <= 0:
+        log.warning("chot_tran_pct không hợp lệ (%r) — quy tắc %s không chạy.", chot_tran, TEN_QUY_TAC)
+        return None
+
+    rsi_chu_ky = data.get("rsi_chu_ky", 14)
+    if not isinstance(rsi_chu_ky, int) or isinstance(rsi_chu_ky, bool) or rsi_chu_ky < 2:
+        log.warning("rsi_chu_ky không hợp lệ (%r) — quy tắc %s không chạy.", rsi_chu_ky, TEN_QUY_TAC)
+        return None
+
+    rsi_qua_ban = data.get("rsi_qua_ban", 30.0)
+    if not _la_so(rsi_qua_ban) or not (0.0 < float(rsi_qua_ban) < 100.0):
+        log.warning("rsi_qua_ban không hợp lệ (%r) — quy tắc %s không chạy.", rsi_qua_ban, TEN_QUY_TAC)
+        return None
+
+    rsi_lo_toi_thieu = data.get("rsi_lo_toi_thieu_pct", 5.0)
+    if not _la_so(rsi_lo_toi_thieu) or float(rsi_lo_toi_thieu) < 0:
+        log.warning("rsi_lo_toi_thieu_pct không hợp lệ (%r) — quy tắc %s không chạy.", rsi_lo_toi_thieu, TEN_QUY_TAC)
+        return None
+
+    decay_ngay_phien = data.get("decay_ngay_phien", 0)
+    if not isinstance(decay_ngay_phien, int) or isinstance(decay_ngay_phien, bool) or decay_ngay_phien < 0:
+        log.warning("decay_ngay_phien không hợp lệ (%r) — quy tắc %s không chạy.", decay_ngay_phien, TEN_QUY_TAC)
+        return None
+
     return CauHinhVongDoi(
         muc_chot_loi_pct=float(data["muc_chot_loi_pct"]),
         muc_mua_them_pct=float(data["muc_mua_them_pct"]),
@@ -159,6 +226,15 @@ def doc_cau_hinh_chien_luoc(path: Path | None = None) -> CauHinhVongDoi | None:
         phi_mua=phi_mua,
         phi_ban=phi_ban,
         thue_ban=thue_ban,
+        che_do_tin_hieu=che_do,
+        bb_chu_ky=bb_chu_ky,
+        bb_do_lech=float(bb_do_lech),
+        bb_lai_toi_thieu_pct=float(bb_lai_toi_thieu),
+        chot_tran_pct=float(chot_tran),
+        rsi_chu_ky=rsi_chu_ky,
+        rsi_qua_ban=float(rsi_qua_ban),
+        rsi_lo_toi_thieu_pct=float(rsi_lo_toi_thieu),
+        decay_ngay_phien=decay_ngay_phien,
     )
 
 
@@ -291,20 +367,76 @@ def tinh_lai_lo_rong_pct(gia_hien_tai: float, gv_bq: float, cfg: CauHinhVongDoi)
     return (gia_rong / gv_sau_phi - 1.0) * 100.0
 
 
+def tinh_chi_bao_vong_doi(
+    bars: list[dict],
+    cfg: CauHinhVongDoi,
+) -> dict[str, float | None]:
+    """Tính Bollinger trên và RSI từ chuỗi nến `bars` (không nhìn trước tương lai)."""
+    if not bars:
+        return {"bb_tren": None, "rsi": None}
+    closes = [float(b["dong"]) for b in bars if b.get("dong") is not None]
+    bb = indicators.bollinger(closes, n=cfg.bb_chu_ky, k=cfg.bb_do_lech)
+    r = indicators.rsi(closes, n=cfg.rsi_chu_ky)
+    return {
+        "bb_tren": bb["upper"] if bb is not None else None,
+        "rsi": r,
+    }
+
+
+def gop_gia_hien_tai_vao_bars(
+    bars: list[dict],
+    gia_hien_tai: float,
+    now: datetime,
+    ngay_gia: str | None = None,
+) -> list[dict]:
+    """Chỉ ghép giá của phiên hôm nay, tránh tạo nến từ giá phiên trước."""
+    ngay = now.date().isoformat()
+    out = [dict(b) for b in bars]
+    if gia_hien_tai <= 0 or now.weekday() >= 5 or now.hour < 9 or (ngay_gia and ngay_gia != ngay):
+        return out
+    ngay_cuoi = str(out[-1].get("ngay", "")) if out else ""
+    if ngay_cuoi == ngay:
+        out[-1]["dong"] = float(gia_hien_tai)
+    elif ngay_cuoi < ngay:
+        out.append({"ngay": ngay, "dong": float(gia_hien_tai)})
+    return out
+
+
 def tinh_cac_moc(
     gv_bq: float,
     so_phan: int,
     cfg: CauHinhVongDoi,
+    *,
+    bb_tren: float | None = None,
 ) -> dict[str, float | None]:
-    """Tính các mốc giá theo % ròng sau phí/thuế bán."""
+    """Tính các mốc giá theo % ròng sau phí/thuế bán và chế độ tín hiệu đang chọn."""
     if so_phan <= 0 or gv_bq <= 0:
         return {"moc_chot": None, "moc_mua_them": None, "moc_hoa_von": None}
     gv_sau_phi = gv_bq * (1.0 + cfg.phi_mua)
     ban_net = 1.0 - cfg.phi_ban - cfg.thue_ban
-    moc_chot = gv_sau_phi * (1.0 + cfg.muc_chot_loi_pct / 100.0) / ban_net
-    moc_giam = gv_sau_phi * (1.0 - cfg.muc_mua_them_pct / 100.0) / ban_net
     so_lan = so_phan - 1
-    moc_mua_them = moc_giam if so_lan < cfg.so_lan_mua_them_toi_da else None
+
+    if cfg.che_do_tin_hieu == CHE_DO_CO_DINH:
+        moc_chot = gv_sau_phi * (1.0 + cfg.muc_chot_loi_pct / 100.0) / ban_net
+        moc_giam = gv_sau_phi * (1.0 - cfg.muc_mua_them_pct / 100.0) / ban_net
+        moc_mua_them = moc_giam if so_lan < cfg.so_lan_mua_them_toi_da else None
+    else:
+        moc_min_tp = gv_sau_phi * (1.0 + cfg.bb_lai_toi_thieu_pct / 100.0) / ban_net
+        moc_tran = gv_sau_phi * (1.0 + cfg.chot_tran_pct / 100.0) / ban_net
+        if bb_tren is not None:
+            moc_chot = min(moc_tran, max(moc_min_tp, bb_tren))
+        else:
+            moc_chot = moc_tran
+
+        if so_lan >= cfg.so_lan_mua_them_toi_da:
+            moc_mua_them = None
+        elif cfg.che_do_tin_hieu == CHE_DO_BB_RSI30:
+            # Mốc giá tối đa để RSI<=30 có thể kích hoạt mua thêm (-rsi_lo_toi_thieu_pct)
+            moc_mua_them = gv_sau_phi * (1.0 - cfg.rsi_lo_toi_thieu_pct / 100.0) / ban_net
+        else:
+            # CHE_DO_BB_ADD15
+            moc_mua_them = gv_sau_phi * (1.0 - cfg.muc_mua_them_pct / 100.0) / ban_net
+
     moc_hoa_von = (
         gv_sau_phi * (1.0 + cfg.dung_sai_hoa_von_pct / 100.0) / ban_net
         if so_phan >= 2
@@ -338,12 +470,17 @@ def _mo_ta_moc_ke_tiep(
     cfg: CauHinhVongDoi,
     so_phan_sau: int,
 ) -> str:
+    if cfg.che_do_tin_hieu == CHE_DO_CO_DINH:
+        nhan_chot = f"Chốt +{cfg.muc_chot_loi_pct:g}%"
+    else:
+        nhan_chot = f"Chốt BB({cfg.bb_chu_ky},{cfg.bb_do_lech:g})/trần +{cfg.chot_tran_pct:g}%"
+
     if loai == LOAI_CHOT_HET:
         return "Kết thúc vòng đời"
     if loai == LOAI_BAN_PHAN_CUOI:
         if so_phan_sau <= 1:
             chot = moc["moc_chot"]
-            return f"Chốt +{cfg.muc_chot_loi_pct:g}%: {_dinh_dang_gia(chot)}" if chot else "Theo dõi mốc chốt"
+            return f"{nhan_chot}: {_dinh_dang_gia(chot)}" if chot else "Theo dõi mốc chốt"
         hv = moc["moc_hoa_von"]
         return f"Hoà vốn phần kế tiếp: {_dinh_dang_gia(hv)}" if hv else "Theo dõi mốc hoà vốn"
     if loai == LOAI_MUA_THEM:
@@ -353,7 +490,7 @@ def _mo_ta_moc_ke_tiep(
         if hv is not None:
             parts.append(f"Hoà vốn: {_dinh_dang_gia(hv)}")
         if chot is not None:
-            parts.append(f"Chốt +{cfg.muc_chot_loi_pct:g}%: {_dinh_dang_gia(chot)}")
+            parts.append(f"{nhan_chot}: {_dinh_dang_gia(chot)}")
         return "; ".join(parts) if parts else "Chờ hồi về hoà vốn"
     # LOAI_HET_MUC
     hv = moc["moc_hoa_von"]
@@ -371,11 +508,15 @@ def cap_nhat_bang_vong_doi(
     now: datetime,
     tin_hieu_cuoi: str | None = None,
     giu_tin_hieu_cuoi: bool = False,
+    *,
+    bb_tren: float | None = None,
 ) -> None:
     """Lưu trạng thái vòng đời hiện tại của một mã vào bảng `vong_doi`."""
-    moc = tinh_cac_moc(info["gv_bq"], info["so_phan"], cfg) if cfg else {
-        "moc_chot": None, "moc_mua_them": None, "moc_hoa_von": None,
-    }
+    moc = (
+        tinh_cac_moc(info["gv_bq"], info["so_phan"], cfg, bb_tren=bb_tren)
+        if cfg
+        else {"moc_chot": None, "moc_mua_them": None, "moc_hoa_von": None}
+    )
     if giu_tin_hieu_cuoi:
         row = conn.execute("SELECT tin_hieu_cuoi FROM vong_doi WHERE ma = ?", (ma,)).fetchone()
         tin_cuoi = row[0] if row else None
@@ -479,13 +620,16 @@ class ChienLuocVongDoi:
         lai_lo_pct: float,
         so_phan: int,
         so_phan_sau: int,
+        *,
+        bb_tren: float | None = None,
+        rsi_val: float | None = None,
     ) -> TinHieu:
         gv_tinh_moc = gv_bq
         if loai == LOAI_MUA_THEM:
             dang_giu = du_lieu.so_luong
             mua_them = self.cfg.so_luong_moi_phan
             gv_tinh_moc = (gv_bq * dang_giu + gia * mua_them) / (dang_giu + mua_them)
-        moc = tinh_cac_moc(gv_tinh_moc, so_phan_sau, self.cfg)
+        moc = tinh_cac_moc(gv_tinh_moc, so_phan_sau, self.cfg, bb_tren=bb_tren)
         nhan_buoc = _nhan_buoc(so_phan, self.cfg.so_lan_mua_them_toi_da)
         moc_tiep = _mo_ta_moc_ke_tiep(loai, moc, self.cfg, so_phan_sau)
         if loai == LOAI_MUA_THEM:
@@ -493,24 +637,30 @@ class ChienLuocVongDoi:
         ten_th = _TEN_TIN_HIEU[loai]
         dau = "+" if lai_lo_pct >= 0 else ""
 
+        cb_parts = []
+        if bb_tren is not None:
+            cb_parts.append(f"BB trên {_dinh_dang_gia(bb_tren)}")
+        if rsi_val is not None:
+            cb_parts.append(f"RSI {rsi_val:.1f}")
+        cb_txt = f" [{', '.join(cb_parts)}]" if cb_parts else ""
+
         tieu_de = f"{du_lieu.ma}: {ten_th}"
         if loai == LOAI_HET_MUC:
             noi_dung_chung = (
                 f"{du_lieu.ma} giá {_dinh_dang_gia(gia)}, vốn BQ {_dinh_dang_gia(gv_bq)} "
-                f"({dau}{lai_lo_pct:.2f}% sau phí/thuế). "
+                f"({dau}{lai_lo_pct:.2f}% sau phí/thuế){cb_txt}. "
                 f"Đã hết mức mua thêm, mã đang lỗ so với vốn bình quân. "
                 f"Bước: {nhan_buoc}. Tiếp: {moc_tiep}."
             )
         else:
             noi_dung_chung = (
                 f"{du_lieu.ma} giá {_dinh_dang_gia(gia)}, vốn BQ {_dinh_dang_gia(gv_bq)} "
-                f"({dau}{lai_lo_pct:.2f}% sau phí/thuế). "
+                f"({dau}{lai_lo_pct:.2f}% sau phí/thuế){cb_txt}. "
                 f"Bước: {nhan_buoc}. Tiếp: {moc_tiep}."
             )
 
         # Discord TUYỆT ĐỐI không chứa số lượng cổ phiếu hay tổng vốn
         noi_dung_discord = noi_dung_chung
-        # Z Desk cũng dùng bản gọn đầy đủ thông tin yêu cầu (có thể chứa SL khi đơn mã <= 300 ký tự)
         noi_dung_zdesk = noi_dung_chung
         gap = loai in (LOAI_CHOT_HET, LOAI_HET_MUC)
 
@@ -523,14 +673,25 @@ class ChienLuocVongDoi:
             thong_tin={
                 "ma": du_lieu.ma,
                 "loai_ngan": ten_th,
+                "che_do": self.cfg.che_do_tin_hieu,
                 "gia": gia,
                 "gv_bq": gv_bq,
                 "lai_lo_pct": lai_lo_pct,
+                "bb_tren": bb_tren,
+                "rsi": rsi_val,
                 "buoc": nhan_buoc,
                 "moc_tiep": moc_tiep,
                 "so_phan": so_phan,
             },
         )
+
+    def _so_phien_da_giu(self, du_lieu: DuLieuMa) -> int:
+        if not du_lieu.lots or not du_lieu.bars:
+            return 0
+        ngay_vao = str(du_lieu.lots[0].get("ngay", ""))
+        if not ngay_vao:
+            return 0
+        return sum(1 for b in du_lieu.bars if str(b.get("ngay", "")) >= ngay_vao)
 
     def danh_gia(self, du_lieu: DuLieuMa) -> TinHieu | None:
         if du_lieu.loai_danh_sach != "nam_giu":
@@ -543,11 +704,52 @@ class ChienLuocVongDoi:
         so_phan = du_lieu.so_phan if du_lieu.so_phan > 0 else 1
         so_lan_da_mua_them = max(0, so_phan - 1)
         lai_lo_pct = tinh_lai_lo_rong_pct(gia, gv_bq, self.cfg)
+        cb = tinh_chi_bao_vong_doi(du_lieu.bars, self.cfg)
+        bb_tren = cb["bb_tren"]
+        rsi_val = cb["rsi"]
+
+        decay_hit = (
+            self.cfg.decay_ngay_phien > 0
+            and self._so_phien_da_giu(du_lieu) >= self.cfg.decay_ngay_phien
+            and lai_lo_pct >= 1.5 - _EPS
+        )
+
+        if self.cfg.che_do_tin_hieu == CHE_DO_CO_DINH:
+            can_chot = decay_hit or (lai_lo_pct >= self.cfg.muc_chot_loi_pct - _EPS)
+            can_mua_them = lai_lo_pct <= -self.cfg.muc_mua_them_pct + _EPS
+        elif self.cfg.che_do_tin_hieu == CHE_DO_BB_ADD15:
+            can_chot = (
+                decay_hit
+                or (lai_lo_pct >= self.cfg.chot_tran_pct - _EPS)
+                or (
+                    bb_tren is not None
+                    and lai_lo_pct >= self.cfg.bb_lai_toi_thieu_pct - _EPS
+                    and gia >= bb_tren - _EPS
+                )
+            )
+            can_mua_them = lai_lo_pct <= -self.cfg.muc_mua_them_pct + _EPS
+        else:
+            # CHE_DO_BB_RSI30
+            can_chot = (
+                decay_hit
+                or (lai_lo_pct >= self.cfg.chot_tran_pct - _EPS)
+                or (
+                    bb_tren is not None
+                    and lai_lo_pct >= self.cfg.bb_lai_toi_thieu_pct - _EPS
+                    and gia >= bb_tren - _EPS
+                )
+            )
+            can_mua_them = (
+                rsi_val is not None
+                and lai_lo_pct <= -self.cfg.rsi_lo_toi_thieu_pct + _EPS
+                and rsi_val <= self.cfg.rsi_qua_ban + _EPS
+            )
 
         # Ưu tiên 1 (bao gồm nhảy gap khi đang giữ >= 2 phần): CHỐT HẾT, kết thúc vòng đời.
-        if lai_lo_pct >= self.cfg.muc_chot_loi_pct - _EPS:
+        if can_chot:
             return self._tao_tin_hieu(
-                LOAI_CHOT_HET, du_lieu, gia, gv_bq, lai_lo_pct, so_phan, so_phan_sau=0
+                LOAI_CHOT_HET, du_lieu, gia, gv_bq, lai_lo_pct, so_phan, so_phan_sau=0,
+                bb_tren=bb_tren, rsi_val=rsi_val,
             )
 
         # Ưu tiên 2: đang giữ >= 2 phần và đạt hoà vốn sau phí/thuế -> bán phần mua thêm mới nhất.
@@ -560,12 +762,13 @@ class ChienLuocVongDoi:
                 lai_lo_pct,
                 so_phan,
                 so_phan_sau=so_phan - 1,
+                bb_tren=bb_tren,
+                rsi_val=rsi_val,
             )
 
-        # Ưu tiên 3 & 4: giảm <= -muc_mua_them_pct so với GV BQ sau phí/thuế.
-        if lai_lo_pct <= -self.cfg.muc_mua_them_pct + _EPS:
+        # Ưu tiên 3 & 4: đạt điều kiện mua thêm theo chế độ đang chọn.
+        if can_mua_them:
             if so_lan_da_mua_them < self.cfg.so_lan_mua_them_toi_da:
-                # Owner chốt mua cố định so_luong_moi_phan (100 cp), không giới hạn theo vốn cần có.
                 return self._tao_tin_hieu(
                     LOAI_MUA_THEM,
                     du_lieu,
@@ -574,8 +777,9 @@ class ChienLuocVongDoi:
                     lai_lo_pct,
                     so_phan,
                     so_phan_sau=so_phan + 1,
+                    bb_tren=bb_tren,
+                    rsi_val=rsi_val,
                 )
-            # Đã hết số lần mua thêm tối đa -> chỉ báo tình trạng, KHÔNG đề xuất giao dịch.
             return self._tao_tin_hieu(
                 LOAI_HET_MUC,
                 du_lieu,
@@ -584,6 +788,8 @@ class ChienLuocVongDoi:
                 lai_lo_pct,
                 so_phan,
                 so_phan_sau=so_phan,
+                bb_tren=bb_tren,
+                rsi_val=rsi_val,
             )
 
         return None
@@ -611,15 +817,21 @@ def dinh_dang_tom_tat(tin_ds: list[TinHieu]) -> tuple[str, str, str, bool]:
         info = t.thong_tin
         if info:
             dau = "+" if info["lai_lo_pct"] >= 0 else ""
+            cb_parts = []
+            if info.get("bb_tren") is not None:
+                cb_parts.append(f"BB {_dinh_dang_gia(info['bb_tren'])}")
+            if info.get("rsi") is not None:
+                cb_parts.append(f"RSI {info['rsi']:.1f}")
+            cb_txt = f" [{'/'.join(cb_parts)}]" if cb_parts else ""
             dong = (
                 f"- {info['ma']} [{info['loai_ngan']}] giá {_dinh_dang_gia(info['gia'])}, "
-                f"BQ {_dinh_dang_gia(info['gv_bq'])} ({dau}{info['lai_lo_pct']:.2f}%), "
+                f"BQ {_dinh_dang_gia(info['gv_bq'])} ({dau}{info['lai_lo_pct']:.2f}%){cb_txt}, "
                 f"{info['buoc']}, tiếp: {info['moc_tiep']}"
             )
             dong_discord.append(dong)
             dong_zdesk.append(
                 f"{info['ma']}:{info['loai_ngan']} {_dinh_dang_gia(info['gia'])}"
-                f"/BQ {_dinh_dang_gia(info['gv_bq'])} ({dau}{info['lai_lo_pct']:.1f}%)"
+                f"/BQ {_dinh_dang_gia(info['gv_bq'])} ({dau}{info['lai_lo_pct']:.1f}%){cb_txt}"
             )
         else:
             dong_discord.append(f"- {t.noi_dung_discord or t.noi_dung}")

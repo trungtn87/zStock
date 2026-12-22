@@ -80,13 +80,13 @@ def trong_gio(now: datetime) -> bool:
     return now.weekday() < 5 and 9 <= now.hour < 15
 
 
-def _lay_gia(ma: str, now: datetime) -> tuple[float | None, str]:
+def _lay_gia(ma: str, now: datetime) -> tuple[float | None, str, str | None]:
     prov = get_provider()
     if hasattr(prov, "gia_hien_tai"):
         r = prov.gia_hien_tai(ma)
-        return r["gia"], r.get("nguon", prov.nguon)
+        return r["gia"], r.get("nguon", prov.nguon), r.get("ngay")
     bars = prov.lich_su(ma, now.date() - timedelta(days=10), now.date())
-    return (bars[-1]["dong"] if bars else None), prov.nguon
+    return (bars[-1]["dong"] if bars else None), prov.nguon, (bars[-1].get("ngay") if bars else None)
 
 
 def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
@@ -100,17 +100,17 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
     dung_du_phong = 0
     nguon_cuoi: str | None = None
     loi_mau = ""
-    gia_cache: dict[str, tuple[float | None, str]] = {}
+    gia_cache: dict[str, tuple[float | None, str, str | None]] = {}
     loi_cache: dict[str, str] = {}
 
-    def _lay_gia_mot_lan(ma: str) -> tuple[float | None, str]:
+    def _lay_gia_mot_lan(ma: str) -> tuple[float | None, str, str | None]:
         nonlocal co_loi, co_thanh_cong, dung_du_phong, nguon_cuoi, loi_mau
         if ma in loi_cache:
             raise RuntimeError(loi_cache[ma])
         if ma in gia_cache:
             return gia_cache[ma]
         try:
-            gia, nguon = _lay_gia(ma, now)
+            gia, nguon, ngay_gia = _lay_gia(ma, now)
         except Exception as e:
             msg = f"{ma}: {e}"
             loi_cache[ma] = msg
@@ -118,13 +118,13 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
             if not loi_mau:
                 loi_mau = msg
             raise
-        gia_cache[ma] = (gia, nguon)
+        gia_cache[ma] = (gia, nguon, ngay_gia)
         if gia is not None and gia > 0:
             co_thanh_cong += 1
             nguon_cuoi = nguon
             if "du phong" in nguon:
                 dung_du_phong += 1
-        return gia, nguon
+        return gia_cache[ma]
 
     qt_vong_doi: vong_doi.ChienLuocVongDoi | None = None
     if vong_doi.TEN_QUY_TAC in quy_tac.doc_cau_hinh_quy_tac():
@@ -139,7 +139,7 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
     with db.connect() as conn:
         for cb in conn.execute("SELECT * FROM canh_bao WHERE dang_bat = 1").fetchall():
             try:
-                gia, nguon = _lay_gia_mot_lan(cb["ma"])
+                gia, _, _ = _lay_gia_mot_lan(cb["ma"])
             except Exception:
                 continue
             if gia is None:
@@ -196,7 +196,7 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                 # Không giữ khoá ghi của mã trước trong lúc chờ nguồn giá.
                 conn.commit()
                 try:
-                    gia, _nguon = _lay_gia_mot_lan(ma)
+                    gia, _, ngay_gia = _lay_gia_mot_lan(ma)
                 except Exception:
                     # Nguồn dữ liệu lỗi: KHÔNG đổi trạng thái vòng đời, KHÔNG báo nhầm.
                     continue
@@ -205,13 +205,28 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                     if not loi_mau:
                         loi_mau = f"{ma}: giá không hợp lệ"
                     continue
+                bars_ma: list[dict] = []
+                bb_tren_ma: float | None = None
+                cfg = qt_vong_doi.cfg
+                can_lich_su = cfg.che_do_tin_hieu != vong_doi.CHE_DO_CO_DINH or cfg.decay_ngay_phien > 0
+                if can_lich_su and hasattr(prov, "lich_su"):
+                    try:
+                        raw_bars = prov.lich_su(ma, now.date() - timedelta(days=180), now.date())
+                        bars_ma = vong_doi.gop_gia_hien_tai_vao_bars(raw_bars, gia, now, ngay_gia)
+                        bb_tren_ma = vong_doi.tinh_chi_bao_vong_doi(bars_ma, cfg)["bb_tren"]
+                    except Exception as e:
+                        bars_ma = []
+                        loi_quy_tac.append(f"{ma}/lich_su: {type(e).__name__}: {e}")
+
+                # Chỉ bắt đầu ghi sau khi đã lấy cả giá và lịch sử.
                 old_vd = conn.execute("SELECT so_phan FROM vong_doi WHERE ma = ?", (ma,)).fetchone()
                 if old_vd is not None and int(old_vd[0]) != int(info["so_phan"]):
                     vong_doi.reset_tin_hieu_vong_doi(conn, ma, now)
+
                 dl = quy_tac.DuLieuMa(
                     ma=ma,
                     loai_danh_sach="nam_giu",
-                    bars=[],
+                    bars=bars_ma,
                     gia_hien_tai=gia,
                     gia_von_tb=info["gv_bq"],
                     so_luong=info["so_luong"],
@@ -235,10 +250,13 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                         conn, ma, info, qt_vong_doi.cfg, now,
                         tin_hieu_cuoi=tin_ds[-1].loai,
                         giu_tin_hieu_cuoi=False,
+                        bb_tren=bb_tren_ma,
                     )
                 else:
                     vong_doi.cap_nhat_bang_vong_doi(
-                        conn, ma, info, qt_vong_doi.cfg, now, giu_tin_hieu_cuoi=True
+                        conn, ma, info, qt_vong_doi.cfg, now,
+                        giu_tin_hieu_cuoi=True,
+                        bb_tren=bb_tren_ma,
                     )
 
     if tin_vong_doi:

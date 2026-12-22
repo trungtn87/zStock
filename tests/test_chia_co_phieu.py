@@ -122,6 +122,7 @@ class Nguon:
     def __init__(self, kq):
         self.kq = kq
         self.goi = []
+        self.goi_lich_su = []
 
     def su_kien_chia(self, ma, tu, den):
         self.goi.append((ma, tu, den))
@@ -134,6 +135,12 @@ class Nguon:
 
     def gia_hien_tai(self, ma):
         return {"gia": 80_000, "nguon": self.nguon}
+
+    def lich_su(self, ma, tu, den):
+        self.goi_lich_su.append(ma)
+        # Giá giảm xuống 80.000 ở phiên hiện tại, đủ dữ liệu cho BB và RSI.
+        return [{"ngay": (den - timedelta(days=i)).isoformat(), "dong": 84_000}
+                for i in range(30, 0, -1) if (den - timedelta(days=i)).weekday() < 5]
 
 
 def mua(ma="FPT", ngay="2026-01-01", sl=100):
@@ -331,6 +338,35 @@ def test_khong_mua_them_do_chia(canh):
     assert len(tin) == 1
 
 
+def test_bb_rsi30_cho_chia_roi_tinh_theo_von_da_dieu_chinh(canh):
+    from zstock import chia_co_phieu as cp, theo_doi
+
+    prov, tin = canh
+    prov.kq = tra([viet()], [vnd()])
+    mua()
+    cfg = vong_doi.doc_cau_hinh_chien_luoc()
+    assert cfg.che_do_tin_hieu == "bb_rsi30"
+    for phut in (0, 5):
+        assert theo_doi.chay(NOW + timedelta(minutes=phut))["da_bao_vong_doi"] == 0
+    assert prov.goi_lich_su == []
+    assert len(tin) == 1 and "xác nhận" in tin[0][1]
+    with db.connect() as c:
+        dot_cho, = cp.cho_xac_nhan(c)
+    assert cp.quyet_dinh(dot_cho["id"], "ap_dung")
+    gv = 10_000_000 / 110
+    with db.connect() as c:
+        vd = c.execute("SELECT * FROM vong_doi").fetchone()
+        assert vd["so_luong"] == 110 and vd["gv_bq"] == pytest.approx(gv)
+        assert vd["moc_chot"] == pytest.approx(gv * 1.0015 * 1.25 / 0.9975)
+    assert theo_doi.chay(NOW + timedelta(minutes=10))["da_bao_vong_doi"] == 1
+    assert prov.goi_lich_su == ["FPT"]
+    assert len(tin) == 2 and "MUA THÊM" in tin[-1][0]
+    assert "vốn BQ 90,909" in tin[-1][1] and "RSI 0.0" in tin[-1][1]
+    with db.connect() as c:
+        moc = c.execute("SELECT moc_chot FROM vong_doi").fetchone()[0]
+        assert moc == pytest.approx(gv * 1.0015 * 1.03 / 0.9975)
+
+
 def test_gioi_han_tra_va_hoan_tin(canh):
     from zstock import theo_doi
 
@@ -339,6 +375,7 @@ def test_gioi_han_tra_va_hoan_tin(canh):
         mua(ma)
     assert theo_doi.chay(NOW)["da_bao_vong_doi"] == 3
     assert len(prov.goi) == 3 and "VNM" not in str(tin)
+    assert prov.goi_lich_su == ["FPT", "HPG", "VCB"]
     assert theo_doi.chay(NOW + timedelta(minutes=5))["da_bao_vong_doi"] == 1
     assert len(prov.goi) == 4 and prov.goi[-1][0] == "VNM"
     mua(ngay="2025-01-01")

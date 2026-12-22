@@ -1,9 +1,24 @@
-# Backtest "chiến lược vòng đời" (2016–2026) & Đề xuất thiết kế
+# Chiến lược vòng đời và backtest 2016–2026
 
-> **Trạng thái:** **Hoàn thành Phần B (backtest & tài liệu)** trên nhánh `feat/chien-luoc-vong-doi`.
-> **CHƯA cài Phần C** (`ChienLuocVongDoi` chạy live trên bộ canh giá 5 phút) — chờ Owner xem số liệu và chốt tham số chưa xác nhận.
->
-> **Nguyên tắc:** Chỉ nêu bằng chứng số liệu, **KHÔNG kết luận "nên dùng"**, **KHÔNG khuyến nghị mã cụ thể**, **KHÔNG đặt lệnh**. Mọi thông báo sau này đều kèm: *"Tín hiệu theo quy tắc, không phải khuyến nghị đầu tư."*
+Quy tắc `chien_luoc_vong_doi` chạy trong bộ canh giá 5 phút khi được bật và có `chien_luoc.json` hợp lệ. Quy tắc mặc định tắt, chỉ phát tín hiệu cho mã đang giữ và không đặt lệnh.
+
+## Ba chế độ tín hiệu
+
+Các ngưỡng dưới đây lấy từ [file mẫu](../chien_luoc.example.json). Lãi/lỗ ròng tính theo giá vốn bình quân sau phí mua 0,15%, phí bán 0,15% và thuế bán 0,10%.
+
+| `che_do_tin_hieu` | Chốt hết | Mua thêm |
+|---|---|---|
+| **`bb_rsi30` (mặc định)** | Chạm hoặc vượt BB trên (20 phiên, 2 độ lệch chuẩn) và lãi ≥ 3%, hoặc lãi ≥ 25% | Lỗ ≥ 5% và RSI(14) ≤ 30 |
+| `bb_add15` | Như `bb_rsi30` | Lỗ đạt `muc_mua_them_pct` (mẫu mới 15%), không xét RSI |
+| `co_dinh` | Lãi đạt `muc_chot_loi_pct` | Lỗ đạt `muc_mua_them_pct` |
+
+**File cũ thiếu `che_do_tin_hieu` sẽ chuyển sang `bb_rsi30`** và giữ `so_lan_mua_them_toi_da` theo file cũ, chẳng hạn 3 lần. Để giữ cách cũ ±10%, thêm `"che_do_tin_hieu": "co_dinh"` và giữ hai ngưỡng ở 10. Mẫu mới cho mua thêm tối đa 2 lần, mỗi phần 100 cổ phiếu.
+
+Bộ canh ưu tiên chốt hết. Nếu chưa đủ điều kiện chốt và đang giữ ít nhất hai phần, giá hồi về hoà vốn ròng thì báo bán phần mới nhất. Khi đủ điều kiện mua thêm nhưng đã hết số lần, chỉ báo hết mức. Tuỳ chọn `decay_ngay_phien` mặc định bằng 0 (tắt). Nếu đặt số phiên dương, sau khi giữ đủ số phiên đó, lãi ròng từ 1,5% cũng kích hoạt chốt hết.
+
+Tin **MUA THÊM** hiển thị giá vốn hiện tại và tính mốc tiếp theo theo giá vốn giả định sau khi mua thêm một phần ở giá trong tin. Khi đồng bộ mà chưa có BB, bảng lưu mức trần. Web tính lại theo BB mới nhất và ghi rõ nếu chỉ có mức trần. Mốc mua thêm của `bb_rsi30` chỉ thể hiện điều kiện giá, còn phải kiểm tra RSI.
+
+Các bảng backtest bên dưới mô tả thí nghiệm với ngưỡng cố định. Quy tắc chạy thực tế dùng giá hiện tại nên có thể phát tín hiệu trong phiên.
 
 ![Biểu đồ đường vốn chiến lược vòng đời 2016-2026](chien_luoc_vong_doi_bieu_do.png)
 
@@ -86,7 +101,7 @@
 
 ---
 
-## 5. Ví dụ số cụ thể cho trường hợp `>= 3` phần (Owner cần xác nhận!)
+## 5. Ví dụ giữ ba phần ở chế độ `co_dinh` với ngưỡng ±10%
 
 Giả sử 1 phần = `100` cổ phiếu (bỏ qua phí để minh hoạ rõ):
 - **Mua phần 1:** `100` cp @ `100,0` (vốn `10.000`). Mốc chốt: `110,0`. Mốc mua thêm: `90,0`.
@@ -94,7 +109,7 @@ Giả sử 1 phần = `100` cổ phiếu (bỏ qua phí để minh hoạ rõ):
 - Giá giảm thêm `-10%` so với GV BQ `95,0` về `85,5` → **Mua thêm lần 2 (phần 3):** `100` cp @ `85,5` (tổng `300` cp, vốn `27.550`, **GV BQ = `91,83`**).
 - **Giá hồi lên `91,83` (hoà vốn theo GV BQ hiện tại):** bán **phần mới nhất (phần 3 = `100` cp)** @ `91,83` (lãi riêng phần 3 = `+633`).
 
-**Điểm khác biệt Owner CẦN chọn khi còn `200` cp:**
+Khi còn 200 cp, bộ canh dùng cách 1. Cách 2 chỉ dùng để so sánh trong mô phỏng.
 
 | Cách tính giá vốn sau khi bán phần 3 | GV BQ của `200` cp còn lại | Mốc bán tiếp phần 2 | Mốc chốt lời phần 1 | Đặc điểm thực nghiệm (`10%/10%/K=2`) |
 |---|---|---|---|---|
@@ -103,51 +118,18 @@ Giả sử 1 phần = `100` cổ phiếu (bỏ qua phí để minh hoạ rõ):
 
 ---
 
-## 6. Đề xuất thiết kế Phần A & mẫu `chien_luoc.json` (chưa bật mặc định)
-
-### 6.1. Theo dõi từng phần (lot) — ít phiền nhất cho Owner
+## 6. Theo dõi từng phần từ giao dịch
 - **Tự suy ra từ bảng `giao_dich` sẵn có** theo thứ tự `(ngay, id)`, xét riêng từng mã.
   - Mua khi đang không giữ cp (`so_luong == 0`) → mở vòng đời mới (`phan = 1`).
   - Mua cùng ngày với phần mới nhất và không có lần bán mã đó xen giữa → gộp vào phần này. Cộng số lượng và vốn gốc, tính giá mua bình quân gia quyền (`von_goc / so_luong`), giữ ngày và ID của lần khớp đầu tiên. Số phần và số lần mua thêm giữ nguyên.
   - Mua khác ngày hoặc mua lại sau khi bán một phần → thêm phần mới (`phan = len(lots) + 1`).
   - Bán → trừ số lượng từ phần mới nhất trước (LIFO), giữ giá vốn bình quân theo `db.replay()`. Bán hết → đóng vòng đời hiện tại, mua lại cùng ngày vẫn mở vòng mới.
 - **Giới hạn** của cách gộp theo ngày là hai lần mua thêm riêng biệt cùng mã trong một ngày cũng chỉ tính một phần nếu không bán mã đó xen giữa.
-- Bổ sung bảng SQLite `vong_doi` (chỉ thêm khi làm Phần A+C, kèm `migrate()` an toàn): `(ma PRIMARY KEY, buoc, so_phan, gv_bq, von_da_dung, moc_chot, moc_mua_them, moc_hoa_von, cap_nhat_luc)`.
-
-### 6.2. Mẫu `chien_luoc.json` (mọi giá trị ghi rõ **"chờ Owner xác nhận"**)
-
-```json
-{
-  "_ghi_chu": "CHỜ OWNER XÁC NHẬN — quy tắc ChienLuocVongDoi KHÔNG chạy khi file này chưa có hoặc chua_xac_nhan=true",
-  "chua_xac_nhan": true,
-  "muc_chot_loi_pct": 10.0,
-  "dung_sai_chot_loi_pct": 1.0,
-  "muc_mua_them_pct": 10.0,
-  "dung_sai_hoa_von_pct": 0.5,
-  "so_lan_mua_them_toi_da": 2,
-  "ty_le_von_moi_phan": 1.0,
-  "von_toi_da_moi_ma_vnd": null,
-  "kieu_gia_von_sau_ban": "binh_quan"
-}
-```
-
----
+- Đợt chia chờ xác nhận trong vòng đang giữ tạm dừng tín hiệu của mã. Sau khi áp dụng, hệ thống phân bổ cổ phiếu nhận thêm vào các phần, giữ nguyên tổng vốn và tính lại giá vốn bình quân.
+- Bảng SQLite `vong_doi` lưu trạng thái và mốc gần nhất. Web suy ra số phần và giá vốn từ giao dịch cùng các đợt chia đã áp dụng.
 
 ## 7. Giới hạn & Phần chưa kiểm chứng
 
 1. **Thiên lệch người sống sót (survivorship bias):** rổ VN100 hiện tại không gồm các mã từng lớn nhưng suy yếu/huỷ niêm yết trong giai đoạn 2016–2026 → thực tế tỷ lệ kẹt và mức lỗ tối đa còn có thể nặng hơn `-93,7%`.
 2. **Chưa mô phỏng T+2, trần/sàn, trượt giá thanh khoản và lệnh khớp trong phiên:** backtest giả định khớp đủ ở giá mở cửa `t+1`.
 3. **Chưa kiểm chứng trên danh mục thật của Owner** (các mã trong `theo_doi` và nắm giữ).
-4. **Chưa cài Phần C (`ChienLuocVongDoi` live):** chờ Owner xác nhận tham số rồi mới viết code, nối vào bộ canh giá 5 phút, kèm cờ ẩn số lượng cổ phiếu & tổng vốn khi gửi sang Discord.
-
----
-
-## 8. Tham số Owner cần xác nhận trước khi làm Phần C
-
-1. **Cách tính giá vốn khi `>= 3` phần (Mục 5):** chọn **Cách 1 (`binh_quan` theo `replay()`)** hay **Cách 2 (`LIFO` tách lot)**?
-2. **`muc_chot_loi_pct`** (8 / 10 / 12%?) và dung sai quanh mức đó (vd `±1%`?).
-3. **`muc_mua_them_pct`** (8 / 10 / 15%?).
-4. **`dung_sai_hoa_von_pct`** (0 / 0,5 / 1,0% trên GV BQ sau phí/thuế?).
-5. **`so_lan_mua_them_toi_da`** (1 / 2 / 3 lần?).
-6. **`ty_le_von_moi_phan`** (bằng phần 1 = `1.0`?) và **`von_toi_da_moi_ma_vnd`** (hạn mức tiền tối đa cho mỗi mã?).
-7. **Kịch bản nhảy gap từ lỗ sang chốt lời:** khi đang giữ `>= 2` phần mà giá nhảy vọt thẳng qua `+muc_chot_loi_pct`, báo **chốt hết luôn** (như mô phỏng) hay chỉ báo **bán phần mới nhất**?

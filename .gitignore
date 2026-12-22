@@ -11,4 +11,6 @@ notify_rate_limit.json
 .pytest_cache/
 cache/
 data/
+build/
+dist/
 backtest_*.json
