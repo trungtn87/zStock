@@ -1,0 +1,14 @@
+{
+  "_ghi_chu": "Mẫu cấu hình chiến lược vòng đời theo các giá trị Owner ĐÃ CHỐT. Sao chép sang %LOCALAPPDATA%\\z-stock\\chien_luoc.json và TỰ ĐIỀN von_toi_da_moi_ma_vnd (VND) trước khi bật quy tắc.",
+  "chua_xac_nhan": false,
+  "kieu_gia_von_sau_ban": "binh_quan",
+  "muc_chot_loi_pct": 10.0,
+  "muc_mua_them_pct": 10.0,
+  "dung_sai_hoa_von_pct": 0.0,
+  "so_lan_mua_them_toi_da": 3,
+  "ty_le_von_moi_phan": 1.0,
+  "phi_mua": 0.0015,
+  "phi_ban": 0.0015,
+  "thue_ban": 0.001,
+  "von_toi_da_moi_ma_vnd": null
+}

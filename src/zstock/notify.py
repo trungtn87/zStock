@@ -19,9 +19,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from typing import Any
 
-from .config import discord_config_path, discord_outbox_path, outbox_path
+from .config import discord_config_path, discord_outbox_path, outbox_path, rate_limit_path
 
 log = logging.getLogger(__name__)
 
@@ -29,10 +30,60 @@ NGUON = "z-stock"
 USER_AGENT = "ZStock/0.1 (personal-research; +https://github.com/trungtn87/zStock)"
 DISCLAIMER = "Tín hiệu theo quy tắc, không phải khuyến nghị đầu tư."
 
+MAX_TIN_MOI_GIO = 6
+CUA_SO_GIOI_HAN_GIAY = 3600.0
+
 DISCORD_MAX_LEN = 2000
 DISCORD_TIMEOUT = 10.0
 DISCORD_MAX_RETRIES = 2
 DISCORD_MAX_RETRY_AFTER = 60.0
+
+
+def _chuan_hoa_ts(now: float | datetime | None) -> float:
+    if now is None:
+        return time.time()
+    if isinstance(now, datetime):
+        return now.timestamp()
+    return float(now)
+
+
+def _doc_rate_limit(ts_now: float) -> dict[str, list[float]]:
+    p = rate_limit_path()
+    data: dict[str, list[float]] = {"zdesk": [], "discord": []}
+    if not p.exists():
+        return data
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            cutoff = ts_now - CUA_SO_GIOI_HAN_GIAY
+            for k in ("zdesk", "discord"):
+                vals = raw.get(k, [])
+                if isinstance(vals, list):
+                    data[k] = [float(v) for v in vals if isinstance(v, (int, float)) and float(v) > cutoff]
+    except (OSError, ValueError, TypeError):
+        return {"zdesk": [], "discord": []}
+    return data
+
+
+def _ghi_rate_limit(data: dict[str, list[float]]) -> None:
+    try:
+        p = rate_limit_path()
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(p)
+    except OSError:
+        log.warning("Không ghi được file giới hạn tốc độ gửi tin.")
+
+
+def _con_suat_gui(kenh: str, ts_now: float) -> bool:
+    data = _doc_rate_limit(ts_now)
+    return len(data.get(kenh, [])) < MAX_TIN_MOI_GIO
+
+
+def _ghi_nhan_gui(kenh: str, ts_now: float) -> None:
+    data = _doc_rate_limit(ts_now)
+    data.setdefault(kenh, []).append(ts_now)
+    _ghi_rate_limit(data)
 
 
 def cat(s: str, n: int) -> str:
@@ -190,22 +241,39 @@ def _dinh_dang_noi_dung_zdesk(noi_dung: str) -> str:
     return f"{body} {DISCLAIMER}" if body else DISCLAIMER
 
 
-def gui(tieu_de: str, noi_dung: str, gap: bool = False) -> dict[str, bool | None]:
+def gui(
+    tieu_de: str,
+    noi_dung: str,
+    gap: bool = False,
+    noi_dung_discord: str | None = None,
+    now: float | datetime | None = None,
+) -> dict[str, bool | None]:
     """Gửi cảnh báo qua hai kênh độc lập: `zdesk notify` và Discord webhook.
+
+    - Trần `MAX_TIN_MOI_GIO` (6 tin/giờ) tính RIÊNG cho từng kênh; vượt trần thì
+      tạm hoãn vào outbox của kênh đó để gửi lại ở lượt sau khi còn suất.
+    - `noi_dung_discord`: nội dung riêng cho Discord (ví dụ ẩn số lượng/tổng vốn).
 
     Trả về:
         `{"zdesk": True|False, "discord": True|False|None}`
         - `zdesk`: True nếu đã gửi; False nếu xếp vào `notify_outbox.jsonl`.
-        - `discord`: True nếu đã gửi; False nếu lỗi và xếp vào `discord_outbox.jsonl`;
+        - `discord`: True nếu đã gửi; False nếu lỗi/vượt trần và xếp vào `discord_outbox.jsonl`;
           None nếu chưa cấu hình webhook (tắt âm thầm).
     """
+    ts_now = _chuan_hoa_ts(now)
+
     tin_zdesk = {"tieu_de": cat(tieu_de, 60), "noi_dung": _dinh_dang_noi_dung_zdesk(noi_dung), "gap": bool(gap)}
     zdesk_ok = False
-    try:
-        zdesk_ok = _goi(tin_zdesk)
-    except Exception:
-        log.warning("Lỗi không xác định khi gọi zdesk notify.")
-        zdesk_ok = False
+    if _con_suat_gui("zdesk", ts_now):
+        try:
+            zdesk_ok = _goi(tin_zdesk)
+        except Exception:
+            log.warning("Lỗi không xác định khi gọi zdesk notify.")
+            zdesk_ok = False
+        if zdesk_ok:
+            _ghi_nhan_gui("zdesk", ts_now)
+    else:
+        log.warning("Kênh Z Desk đã chạm trần %s tin/giờ — tạm xếp tin vào outbox.", MAX_TIN_MOI_GIO)
     if not zdesk_ok:
         try:
             _ghi_outbox(outbox_path(), tin_zdesk)
@@ -216,10 +284,17 @@ def gui(tieu_de: str, noi_dung: str, gap: bool = False) -> dict[str, bool | None
     try:
         url = _doc_discord_webhook()
         if url:
-            tin_discord = {"tieu_de": str(tieu_de).strip(), "noi_dung": str(noi_dung).strip(), "gap": bool(gap)}
-            if _gui_discord_mot(tin_discord, url):
-                discord_ok = True
+            body_dc = noi_dung_discord if noi_dung_discord is not None else noi_dung
+            tin_discord = {"tieu_de": str(tieu_de).strip(), "noi_dung": str(body_dc).strip(), "gap": bool(gap)}
+            if _con_suat_gui("discord", ts_now):
+                if _gui_discord_mot(tin_discord, url):
+                    discord_ok = True
+                    _ghi_nhan_gui("discord", ts_now)
+                else:
+                    discord_ok = False
+                    _ghi_outbox(discord_outbox_path(), tin_discord)
             else:
+                log.warning("Kênh Discord đã chạm trần %s tin/giờ — tạm xếp tin vào outbox.", MAX_TIN_MOI_GIO)
                 discord_ok = False
                 _ghi_outbox(discord_outbox_path(), tin_discord)
     except Exception as e:
@@ -229,22 +304,29 @@ def gui(tieu_de: str, noi_dung: str, gap: bool = False) -> dict[str, bool | None
     return {"zdesk": zdesk_ok, "discord": discord_ok}
 
 
-def _gui_lai_zdesk() -> int:
+def _gui_lai_zdesk(ts_now: float) -> int:
     p = outbox_path()
     if not p.exists():
         return 0
     tin_ds = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
-    con_lai = [t for t in tin_ds if not _goi(t)]
+    con_lai = []
+    da_gui = 0
+    for t in tin_ds:
+        if _con_suat_gui("zdesk", ts_now) and _goi(t):
+            _ghi_nhan_gui("zdesk", ts_now)
+            da_gui += 1
+        else:
+            con_lai.append(t)
     if con_lai:
         tmp = p.with_suffix(".jsonl.tmp")
         tmp.write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in con_lai), encoding="utf-8")
         tmp.replace(p)
     else:
         p.unlink()
-    return len(tin_ds) - len(con_lai)
+    return da_gui
 
 
-def _gui_lai_discord() -> int:
+def _gui_lai_discord(ts_now: float) -> int:
     p = discord_outbox_path()
     if not p.exists():
         return 0
@@ -252,25 +334,33 @@ def _gui_lai_discord() -> int:
     if not url:
         return 0
     tin_ds = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
-    con_lai = [t for t in tin_ds if not _gui_discord_mot(t, url)]
+    con_lai = []
+    da_gui = 0
+    for t in tin_ds:
+        if _con_suat_gui("discord", ts_now) and _gui_discord_mot(t, url):
+            _ghi_nhan_gui("discord", ts_now)
+            da_gui += 1
+        else:
+            con_lai.append(t)
     if con_lai:
         tmp = p.with_suffix(".jsonl.tmp")
         tmp.write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in con_lai), encoding="utf-8")
         tmp.replace(p)
     else:
         p.unlink()
-    return len(tin_ds) - len(con_lai)
+    return da_gui
 
 
-def gui_lai() -> int:
+def gui_lai(now: float | datetime | None = None) -> int:
     """Thử gửi lại tin tồn trong cả hai outbox (độc lập nhau). Trả về tổng số tin đã gửi."""
+    ts_now = _chuan_hoa_ts(now)
     tong = 0
     try:
-        tong += _gui_lai_zdesk()
+        tong += _gui_lai_zdesk(ts_now)
     except Exception:
         log.warning("Lỗi khi gửi lại outbox zdesk.")
     try:
-        tong += _gui_lai_discord()
+        tong += _gui_lai_discord(ts_now)
     except Exception:
         log.warning("Lỗi khi gửi lại outbox Discord.")
     return tong

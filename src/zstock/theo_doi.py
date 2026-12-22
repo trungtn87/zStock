@@ -13,7 +13,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import db, notify, quy_tac
+from . import db, notify, quy_tac, vong_doi
 from .config import data_dir
 from .data import get_provider
 
@@ -74,38 +74,124 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
     now = now or datetime.now()
     if not bo_qua_gio and not trong_gio(now):
         return {"da_chay": False, "ly_do": "ngoai gio giao dich", "da_bao": 0}
-    gui_lai = notify.gui_lai()
+    gui_lai = notify.gui_lai(now=now)
     da_bao = 0
     co_loi = 0
     co_thanh_cong = 0
     dung_du_phong = 0
     loi_mau = ""
+    gia_cache: dict[str, tuple[float | None, str]] = {}
+    loi_cache: dict[str, str] = {}
+
+    def _lay_gia_mot_lan(ma: str) -> tuple[float | None, str]:
+        nonlocal co_loi, co_thanh_cong, dung_du_phong, loi_mau
+        if ma in loi_cache:
+            raise RuntimeError(loi_cache[ma])
+        if ma in gia_cache:
+            return gia_cache[ma]
+        try:
+            gia, nguon = _lay_gia(ma, now)
+        except Exception as e:
+            msg = f"{ma}: {e}"
+            loi_cache[ma] = msg
+            co_loi += 1
+            if not loi_mau:
+                loi_mau = msg
+            raise
+        gia_cache[ma] = (gia, nguon)
+        if gia is not None and gia > 0:
+            co_thanh_cong += 1
+            if "du phong" in nguon:
+                dung_du_phong += 1
+        return gia, nguon
+
+    qt_vong_doi: vong_doi.ChienLuocVongDoi | None = None
+    if vong_doi.TEN_QUY_TAC in quy_tac.doc_cau_hinh_quy_tac():
+        qt_vong_doi = vong_doi.nap_quy_tac_vong_doi()
+
+    tin_vong_doi: list[quy_tac.TinHieu] = []
+    loi_quy_tac: list[str] = []
 
     with db.connect() as conn:
         for cb in conn.execute("SELECT * FROM canh_bao WHERE dang_bat = 1").fetchall():
             try:
-                gia, nguon = _lay_gia(cb["ma"], now)
-            except Exception as e:
-                co_loi += 1
-                if not loi_mau:
-                    loi_mau = f"{cb['ma']}: {e}"
+                gia, nguon = _lay_gia_mot_lan(cb["ma"])
+            except Exception:
                 continue
             if gia is None:
                 continue
-            co_thanh_cong += 1
-            if "du phong" in nguon:
-                dung_du_phong += 1
             cham = gia >= cb["gia"] if cb["huong"] == "tren" else gia <= cb["gia"]
             if cham and not cb["da_bao"]:
                 tu = "lên tới" if cb["huong"] == "tren" else "xuống tới"
                 notify.gui(
                     f"{cb['ma']} chạm {cb['gia']:,.0f}",
                     f"{cb['ma']} {tu} {gia:,.0f} (ngưỡng {cb['gia']:,.0f}).",
+                    now=now,
                 )
                 conn.execute("UPDATE canh_bao SET da_bao = 1 WHERE id = ?", (cb["id"],))
                 da_bao += 1
             elif not cham and cb["da_bao"]:
                 conn.execute("UPDATE canh_bao SET da_bao = 0 WHERE id = ?", (cb["id"],))
+
+        if qt_vong_doi is not None:
+            rows_gd = conn.execute("SELECT * FROM giao_dich").fetchall()
+            tat_ca_vd = vong_doi.suy_ra_vong_doi(rows_gd)
+            for ma, info in sorted(tat_ca_vd.items()):
+                if info["so_luong"] <= 0:
+                    # Vòng đời đã đóng qua giao dịch do Owner nhập -> cập nhật bảng trạng thái.
+                    vong_doi.cap_nhat_bang_vong_doi(
+                        conn, ma, info, qt_vong_doi.cfg, now, giu_tin_hieu_cuoi=True
+                    )
+                    for loai_k in vong_doi.CAC_LOAI_TIN_HIEU:
+                        if quy_tac.doc_trang_thai_tin_hieu(conn, ma, loai_k):
+                            quy_tac.ghi_trang_thai_tin_hieu(conn, ma, loai_k, False, now)
+                    continue
+                try:
+                    gia, _nguon = _lay_gia_mot_lan(ma)
+                except Exception:
+                    # Nguồn dữ liệu lỗi: KHÔNG đổi trạng thái vòng đời, KHÔNG báo nhầm.
+                    continue
+                if gia is None or gia <= 0:
+                    co_loi += 1
+                    if not loi_mau:
+                        loi_mau = f"{ma}: giá không hợp lệ"
+                    continue
+                old_vd = conn.execute("SELECT so_phan FROM vong_doi WHERE ma = ?", (ma,)).fetchone()
+                if old_vd is not None and int(old_vd[0]) != int(info["so_phan"]):
+                    vong_doi.reset_tin_hieu_vong_doi(conn, ma, now)
+                dl = quy_tac.DuLieuMa(
+                    ma=ma,
+                    loai_danh_sach="nam_giu",
+                    bars=[],
+                    gia_hien_tai=gia,
+                    gia_von_tb=info["gv_bq"],
+                    so_luong=info["so_luong"],
+                    nen_chua_dong=False,
+                    lots=info["lots"],
+                    so_phan=info["so_phan"],
+                    so_lan_mua_them=info["so_lan_mua_them"],
+                    von_da_dung=info["von_da_dung"],
+                    von_phan_1=info["von_phan_1"],
+                    von_doi_buoc=info["buoc"],
+                )
+                tin_ds, loi_ma = quy_tac.danh_gia_va_loc(conn, dl, [qt_vong_doi], now)
+                loi_quy_tac.extend(loi_ma)
+                if tin_ds:
+                    tin_vong_doi.extend(tin_ds)
+                    vong_doi.cap_nhat_bang_vong_doi(
+                        conn, ma, info, qt_vong_doi.cfg, now,
+                        tin_hieu_cuoi=tin_ds[-1].loai,
+                        giu_tin_hieu_cuoi=False,
+                    )
+                else:
+                    vong_doi.cap_nhat_bang_vong_doi(
+                        conn, ma, info, qt_vong_doi.cfg, now, giu_tin_hieu_cuoi=True
+                    )
+
+    if tin_vong_doi:
+        tieu_de, nd_zdesk, nd_discord, gap = vong_doi.dinh_dang_tom_tat(tin_vong_doi)
+        notify.gui(tieu_de, nd_zdesk, gap=gap, noi_dung_discord=nd_discord, now=now)
+        da_bao += 1
 
     state = _doc_trang_thai()
     if co_loi > 0 and co_thanh_cong == 0:
@@ -116,6 +202,7 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                 f"Z Stock không lấy được giá ({state['loi_lien_tiep']} lượt liên tiếp), "
                 f"cảnh báo giá tạm ngưng. {loi_mau}",
                 gap=True,
+                now=now,
             )
             state["da_bao_mat_nguon"] = True
         _ghi_trang_thai(state)
@@ -125,6 +212,7 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                 "Z Stock đã lấy lại được giá",
                 "Nguồn giá đã hoạt động trở lại, cảnh báo giá tiếp tục bình thường.",
                 gap=False,
+                now=now,
             )
         if state["loi_lien_tiep"] != 0 or state["da_bao_mat_nguon"]:
             state["loi_lien_tiep"] = 0
@@ -137,8 +225,11 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
     return {
         "da_chay": True,
         "da_bao": da_bao,
+        "da_bao_vong_doi": len(tin_vong_doi),
+        "vong_doi_bat": qt_vong_doi is not None,
         "gui_lai": gui_lai,
         "loi_ma": co_loi,
+        "loi_quy_tac": loi_quy_tac,
         "dung_du_phong": dung_du_phong,
         "loi_lien_tiep": state["loi_lien_tiep"],
         "da_bao_mat_nguon": state["da_bao_mat_nguon"],
@@ -181,7 +272,11 @@ def chay_quy_tac(
 
     prov = get_provider()
     canh_bao_nguon = _canh_bao_neu_fake(prov)
-    rules = quy_tac.lay_quy_tac_bat() if cac_quy_tac is None else list(cac_quy_tac)
+    rules = (
+        quy_tac.lay_quy_tac_bat(bo_qua_ten={vong_doi.TEN_QUY_TAC})
+        if cac_quy_tac is None
+        else list(cac_quy_tac)
+    )
     if not rules:
         return {
             "da_chay": True,

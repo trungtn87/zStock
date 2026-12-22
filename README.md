@@ -52,6 +52,30 @@ SQLite nằm ở `%LOCALAPPDATA%\z-stock\zstock.db` (đổi bằng `ZSTOCK_DB`).
    - Lần chạy khi nến chưa đóng (ví dụ 11:00) gắn nhãn `"tạm thời (nến chưa đóng)"` và không khoá chống lặp.
    - Mọi thông báo (cả Z Desk và Discord) đều kèm dòng `"Tín hiệu theo quy tắc, không phải khuyến nghị đầu tư."`.
    - Nếu chạy bằng `ZSTOCK_PROVIDER=fake`, bộ theo dõi in và trả cảnh báo rõ ràng.
+
+### Chiến lược vòng đời (`ChienLuocVongDoi` — Phần A + C, mặc định TẮT)
+Quy tắc cảnh báo vòng đời theo các tham số Owner đã chốt (mẫu tại [chien_luoc.example.json](chien_luoc.example.json)):
+- **Cách tính giá vốn:** `binh_quan` (bình quân gia quyền, khớp chính xác `db.replay()`, không tách lot LIFO).
+- **Lãi/lỗ ròng:** tính **sau** phí mua `0,15%`, phí bán `0,15%`, thuế bán `0,10%`.
+- **Tham số đã chốt:** chốt lời `+10%` (kể cả khi đang giữ `>= 2` phần mà giá nhảy gap qua `+10%` → báo **CHỐT HẾT**, kết thúc vòng đời); mua thêm `-10%` (tối đa `3` lần mua thêm = `4` phần bằng nhau, `ty_le_von_moi_phan = 1.0`); bán phần mua thêm mới nhất tại hoà vốn (`dung_sai_hoa_von_pct = 0`); hết mức mua thêm mà giá giảm tiếp `-10%` dưới vốn BQ → báo tình trạng *"đã hết mức mua thêm, mã đang lỗ so với vốn bình quân"* (không đề xuất giao dịch).
+- **`von_toi_da_moi_ma_vnd`:** để trống (`null`) trong mẫu để Owner tự điền. Khi chưa điền, Z Stock **không** báo `"mua thêm"` có tính hạn mức và ghi log nhắc Owner (không tự bịa số).
+- **Suy ra từng phần (lot) từ `giao_dich` (bảng `vong_doi`):** tự động đọc giao dịch theo `(ngay, id)`. Mua khi đang giữ `0` cp → mở vòng đời mới (phần `1`). Mua khi đang giữ cp → thêm phần mới. Bán → trừ dần từ **phần mới nhất trước** (LIFO về số lượng phần) nhưng giá vốn còn lại giữ theo bình quân gia quyền (`replay()`). *Nếu một lệnh bán lẻ không khớp đúng khối lượng của phần mới nhất:* giảm bớt số cổ phiếu của phần mới nhất trước; nếu vẫn còn dư thì tiếp tục trừ dần vào các phần liền trước (cách ít phiền Owner nhất, không bắt nhập lại lịch sử cũ). Khi `so_phan` thay đổi, hệ thống tự hạ cờ chống lặp `vong_doi:*` để bước mới có thể báo bình thường.
+- **Lịch chạy & chống ồn:** chạy trong **bộ canh giá 5 phút** (`python -m zstock.theo_doi`, dùng `gia_hien_tai`, **không** dùng nến ngày và **không** chạy ở các lần 11:00/14:15/15:10). Chống lặp theo nguyên tắc tín hiệu xuất hiện lại (tắt → bật). Nếu nhiều mã cùng chạm trong một lượt → **gộp thành 1 tin tóm tắt**. Trần **6 tin/giờ tính riêng cho từng kênh** (`notify_rate_limit.json`; vượt trần thì tạm xếp vào outbox).
+- **Riêng tư Discord:** Discord nhận mã, giá hiện tại, vốn bình quân, `%` lãi/lỗ sau phí/thuế, bước hiện tại, mốc kế tiếp và dòng miễn trừ — **không** gửi số lượng cổ phiếu hay tổng vốn.
+- **Khi lỗi nguồn dữ liệu:** không đổi bảng `vong_doi`, không đổi cờ `trang_thai_quy_tac`, không báo nhầm; dùng chung cơ chế báo mất nguồn/phục hồi (`theo_doi_state.json`, ngưỡng 3 lượt liên tiếp).
+
+#### Cách bật quy tắc `ChienLuocVongDoi` (khi Owner sẵn sàng)
+1. Sao chép `chien_luoc.example.json` sang `%LOCALAPPDATA%\z-stock\chien_luoc.json` (hoặc `$ZSTOCK_HOME\chien_luoc.json`).
+2. Mở `chien_luoc.json` và tự điền `"von_toi_da_moi_ma_vnd"` (số tiền VND tối đa cho mỗi mã, ví dụ `40000000`).
+3. Tạo/cập nhật `%LOCALAPPDATA%\z-stock\quy_tac.json`:
+   ```json
+   {
+     "quy_tac_bat": ["chien_luoc_vong_doi"]
+   }
+   ```
+4. Đảm bảo đã có giao dịch thật trong DB (`ghi_giao_dich`) và đang dùng nguồn giá thật (`ZSTOCK_PROVIDER=ssi`). Chạy thử bằng tay trước khi bật Task Scheduler (nên dùng `ZSTOCK_DB` tạm nếu muốn diễn tập).
+5. **Tắt lại bất cứ lúc nào:** xoá `"chien_luoc_vong_doi"` khỏi `quy_tac.json` (hoặc xoá `chien_luoc.json`).
+
 **Phụ thuộc Phần A:** `zdesk notify` thuộc repo ai-petserve, chưa có. Đến lúc đó tin xếp vào `notify_outbox.jsonl` và tự gửi lại ở lần chạy sau khi lệnh có mặt. Giới hạn 6 tin/giờ **tính riêng cho từng kênh** (Z Desk và Discord).
 
 ### Gửi song song sang Discord (webhook)

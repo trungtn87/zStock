@@ -31,3 +31,11 @@ def discord_outbox_path() -> Path:
 
 def quy_tac_config_path() -> Path:
     return data_dir() / "quy_tac.json"
+
+
+def chien_luoc_config_path() -> Path:
+    return data_dir() / "chien_luoc.json"
+
+
+def rate_limit_path() -> Path:
+    return data_dir() / "notify_rate_limit.json"
