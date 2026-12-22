@@ -27,6 +27,8 @@ class TinHieu:
     tieu_de: str
     noi_dung: str
     gap: bool = False
+    noi_dung_discord: str | None = None
+    thong_tin: dict | None = None
 
 
 @dataclass
@@ -39,6 +41,12 @@ class DuLieuMa:
     so_luong: int
     nen_chua_dong: bool
     chi_so_tai_chinh: dict | None = None
+    lots: list[dict] | None = None
+    so_phan: int = 0
+    so_lan_mua_them: int = 0
+    von_da_dung: float = 0.0
+    von_phan_1: float = 0.0
+    von_doi_buoc: str = ""
 
 
 class QuyTac(Protocol):
@@ -69,11 +77,13 @@ def doc_cau_hinh_quy_tac(path: Path | None = None) -> list[str]:
 def lay_quy_tac_bat(
     dang_ky: dict[str, QuyTac] | None = None,
     ten_bat: list[str] | None = None,
+    bo_qua_ten: set[str] | None = None,
 ) -> list[QuyTac]:
     """Trả về danh sách đối tượng `QuyTac` đang bật. Mặc định không bật quy tắc nào."""
     reg = DANG_KY if dang_ky is None else dang_ky
     names = doc_cau_hinh_quy_tac() if ten_bat is None else ten_bat
-    return [reg[t] for t in names if t in reg]
+    skip = bo_qua_ten or set()
+    return [reg[t] for t in names if t in reg and t not in skip]
 
 
 def doc_trang_thai_tin_hieu(conn: sqlite3.Connection, ma: str, loai: str) -> bool:
@@ -126,14 +136,19 @@ def danh_gia_va_loc(
             loi.append(f"{du_lieu.ma}/{qt.ten}: {type(e).__name__}: {e}")
             continue
 
-        loai_key = tin.loai if tin is not None else qt.ten
-        da_bat_truoc = doc_trang_thai_tin_hieu(conn, du_lieu.ma, loai_key)
+        cac_loai = getattr(qt, "cac_loai_tin_hieu", None)
 
         if tin is None:
             # Chỉ hạ trạng thái khi nến đã đóng (tránh dao động tạm lúc 11:00 xoá trạng thái)
-            if not du_lieu.nen_chua_dong and da_bat_truoc:
-                ghi_trang_thai_tin_hieu(conn, du_lieu.ma, loai_key, False, now)
+            if not du_lieu.nen_chua_dong:
+                keys_to_reset = tuple(cac_loai) if cac_loai else (qt.ten,)
+                for k in keys_to_reset:
+                    if doc_trang_thai_tin_hieu(conn, du_lieu.ma, k):
+                        ghi_trang_thai_tin_hieu(conn, du_lieu.ma, k, False, now)
             continue
+
+        loai_key = tin.loai
+        da_bat_truoc = doc_trang_thai_tin_hieu(conn, du_lieu.ma, loai_key)
 
         if du_lieu.nen_chua_dong:
             # Tín hiệu tạm thời: gắn nhãn rõ và KHÔNG khoá chống lặp trong DB.
@@ -144,9 +159,20 @@ def danh_gia_va_loc(
                         tieu_de=f"[{NHAN_TAM_THOI}] {tin.tieu_de}",
                         noi_dung=f"{tin.noi_dung} ({NHAN_TAM_THOI})",
                         gap=tin.gap,
+                        noi_dung_discord=(
+                            f"{tin.noi_dung_discord} ({NHAN_TAM_THOI})"
+                            if tin.noi_dung_discord is not None
+                            else None
+                        ),
+                        thong_tin=tin.thong_tin,
                     )
                 )
         else:
+            # Nếu quy tắc có nhiều loại tín hiệu, hạ các loại khác không còn kích hoạt.
+            if cac_loai:
+                for k in cac_loai:
+                    if k != loai_key and doc_trang_thai_tin_hieu(conn, du_lieu.ma, k):
+                        ghi_trang_thai_tin_hieu(conn, du_lieu.ma, k, False, now)
             # Nến đã đóng: chỉ báo khi điều kiện chuyển từ tắt -> bật.
             if not da_bat_truoc:
                 tin_gui.append(tin)

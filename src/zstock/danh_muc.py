@@ -10,7 +10,8 @@ from datetime import date
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from . import db
+from . import db, vong_doi
+from .config import chien_luoc_config_path
 from .data import chuan_hoa_ma, get_provider
 
 DOC = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
@@ -82,6 +83,8 @@ def ghi_giao_dich(ma: str, mua_ban: str, so_luong: int, gia: float, ngay: str | 
         db.replay(rows + [{"id": 10**12, "ma": ma, "mua_ban": mua_ban, "so_luong": so_luong, "gia": gia, "ngay": ngay}])
         cur = conn.execute("INSERT INTO giao_dich (ma,mua_ban,so_luong,gia,ngay) VALUES (?,?,?,?,?)",
                            (ma, mua_ban, so_luong, gia, ngay))
+        cfg_vd = vong_doi.doc_cau_hinh_chien_luoc() if chien_luoc_config_path().exists() else None
+        vong_doi.dong_bo_vong_doi(conn, cfg=cfg_vd, chi_cap_nhat_ma={ma})
     return {"id": cur.lastrowid, "ma": ma, "mua_ban": mua_ban, "so_luong": so_luong, "gia": gia, "ngay": ngay}
 
 

@@ -26,6 +26,19 @@ CREATE TABLE IF NOT EXISTS trang_thai_quy_tac (
   dang_bat INTEGER NOT NULL DEFAULT 0,
   cap_nhat_luc TEXT NOT NULL,
   PRIMARY KEY (ma, loai_tin_hieu));
+CREATE TABLE IF NOT EXISTS vong_doi (
+  ma TEXT PRIMARY KEY,
+  buoc TEXT NOT NULL,
+  so_phan INTEGER NOT NULL DEFAULT 0,
+  so_lan_mua_them INTEGER NOT NULL DEFAULT 0,
+  so_luong INTEGER NOT NULL DEFAULT 0,
+  gv_bq REAL NOT NULL DEFAULT 0,
+  von_da_dung REAL NOT NULL DEFAULT 0,
+  moc_chot REAL,
+  moc_mua_them REAL,
+  moc_hoa_von REAL,
+  tin_hieu_cuoi TEXT,
+  cap_nhat_luc TEXT NOT NULL);
 """
 
 
