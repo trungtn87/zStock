@@ -3,7 +3,7 @@
 - Mỗi cảnh báo báo một lần khi chạm ngưỡng; giá quay về phía bên kia ngưỡng thì lên đạn lại.
 - Lỗi một mã không làm sập cả lượt; các mã khác vẫn được kiểm tra.
 - Khi cả nguồn chính (SSI) và dự phòng (VNDirect) đều lỗi liên tiếp >= 3 lượt (~15 phút)
-  trong giờ giao dịch: gửi MỘT cảnh báo `--gap`, không báo lặp.
+  trong giờ giao dịch: gửi MỘT cảnh báo khẩn, không báo lặp.
 - Khi nguồn hoạt động trở lại: gửi MỘT thông báo phục hồi và đặt lại bộ đếm bền trên đĩa.
 """
 from __future__ import annotations
@@ -260,12 +260,10 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                     )
 
     if tin_vong_doi:
-        tieu_de, nd_zdesk, nd_discord, gap = vong_doi.dinh_dang_tom_tat(tin_vong_doi)
+        tieu_de, noi_dung, gap = vong_doi.dinh_dang_tom_tat(tin_vong_doi)
         if chua_kiem_tra:
-            nhac = f"{', '.join(chua_kiem_tra)} chưa kiểm tra được chia cổ phiếu. "
-            nd_zdesk = nhac + nd_zdesk
-            nd_discord = nhac + nd_discord
-        notify.gui(tieu_de, nd_zdesk, gap=gap, noi_dung_discord=nd_discord, now=now)
+            noi_dung = f"{', '.join(chua_kiem_tra)} chưa kiểm tra được chia cổ phiếu. " + noi_dung
+        notify.gui(tieu_de, noi_dung, gap=gap, now=now)
         da_bao += 1
 
     state = _doc_trang_thai()
@@ -369,7 +367,7 @@ def chay_quy_tac(
         }
 
     is_incomplete = (now.hour, now.minute) < (15, 0) if nen_chua_dong is None else bool(nen_chua_dong)
-    gui_lai = notify.gui_lai()
+    gui_lai = notify.gui_lai(now=now)
     da_bao = 0
     loi: list[str] = []
     so_ma = 0
@@ -404,7 +402,7 @@ def chay_quy_tac(
             tin_ds, loi_ma = quy_tac.danh_gia_va_loc(conn, dl, rules, now)
             loi.extend(loi_ma)
             for tin in tin_ds:
-                notify.gui(tin.tieu_de, tin.noi_dung, gap=tin.gap)
+                notify.gui(tin.tieu_de, tin.noi_dung, gap=tin.gap, now=now)
                 da_bao += 1
 
     return {

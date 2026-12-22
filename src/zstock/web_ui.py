@@ -230,6 +230,8 @@ a:hover { text-decoration: underline; }
   font-weight: 700;
 }
 .table-wrap { overflow-x: auto; }
+.noi-dung-tin { white-space: pre-line; overflow-wrap: anywhere; min-width: 18em; }
+.badge.trang-thai-tin { white-space: normal; min-width: 9em; }
 table {
   width: 100%;
   border-collapse: collapse;
@@ -642,6 +644,13 @@ def render_danh_muc(data: dict[str, Any]) -> str:
     nguon_gia = data["nguon_gia"]
     loi_gia = data["loi_gia"]
 
+    nhac_tin = ""
+    if data.get("cho_gui"):
+        nhac_tin = (
+            f'<div class="banner banner-warn"><strong>{data["cho_gui"]} cảnh báo chưa gửi</strong> '
+            'trong 24 giờ qua. <a href="/thong-bao">Xem nhật ký thông báo</a></div>'
+        )
+
     err_note = ""
     if loi_gia:
         items = ", ".join(f"{_e(k)}: {_e(v)}" for k, v in loi_gia.items())
@@ -682,6 +691,7 @@ def render_danh_muc(data: dict[str, Any]) -> str:
         )
 
     return f"""
+{nhac_tin}
 {_nhac_chia(data)}
 {err_note}
 <div class="cards">
@@ -1370,18 +1380,20 @@ def render_chien_luoc(data: dict[str, Any], csrf_token: str) -> str:
 """
 
 
-def _badge_kenh(val: bool | None) -> str:
-    if val is True:
-        return '<span class="badge badge-on">Thành công</span>'
-    if val is False:
-        return '<span class="badge badge-err">Lỗi / Xếp outbox</span>'
-    return '<span class="badge badge-off">Không gửi</span>'
+def _trang_thai_tin(entry: dict) -> str:
+    # Nhật ký cũ chỉ có kết quả gửi, không ghi nguyên nhân.
+    if entry.get("discord") is True:
+        mau, nhan = "on", "đã gửi"
+    elif entry.get("loai") == "qua_han":
+        mau, nhan = "off", "quá hạn, không gửi"
+    else:
+        mau, nhan = "warn", "chưa gửi"
+    return f'<span class="badge badge-{mau} trang-thai-tin">{_e(entry.get("trang_thai", nhan))}</span>'
 
 
 def render_thong_bao(data: dict[str, Any]) -> str:
     tk = data["tran_gio"]
     gioi_han = tk["gioi_han"]
-    zd = tk["zdesk"]
     dc = tk["discord"]
     dc_cfg = tk["discord_da_cau_hinh"]
     nhat_ky = data["nhat_ky"]
@@ -1393,7 +1405,6 @@ def render_thong_bao(data: dict[str, Any]) -> str:
         else '<span class="badge badge-off">Discord: Chưa cấu hình</span>'
     )
 
-    zd_pct = min(100, int(round((zd["da_gui"] / gioi_han) * 100))) if gioi_han else 0
     dc_pct = min(100, int(round((dc["da_gui"] / gioi_han) * 100))) if gioi_han else 0
 
     lich_rows = []
@@ -1411,7 +1422,7 @@ def render_thong_bao(data: dict[str, Any]) -> str:
     if nhat_ky:
         log_rows = []
         for entry in nhat_ky:
-            loai_txt = "Gửi lại" if entry.get("loai") == "gui_lai" else "Gửi mới"
+            lan_gui = "Gửi lại" if entry.get("loai") == "gui_lai" else ""
             muc_txt = (
                 '<span class="badge badge-err">Gấp</span>'
                 if entry.get("gap")
@@ -1419,18 +1430,17 @@ def render_thong_bao(data: dict[str, Any]) -> str:
             )
             log_rows.append(
                 "<tr>"
-                f'<td class="mono">{_e(entry.get("thoi_gian", "—"))}</td>'
-                f'<td>{_e(entry.get("tieu_de", ""))}</td>'
-                f'<td>{_e(loai_txt)}</td>'
+                f'<td class="mono">{_e(entry.get("thoi_gian", "—"))}<br>{lan_gui}</td>'
+                f'<td class="noi-dung-tin"><strong>{_e(entry.get("tieu_de", ""))}</strong>'
+                f'<br>{_e(entry.get("noi_dung", ""))}</td>'
                 f'<td>{muc_txt}</td>'
-                f'<td>{_badge_kenh(entry.get("zdesk"))}</td>'
-                f'<td>{_badge_kenh(entry.get("discord"))}</td>'
+                f'<td>{_trang_thai_tin(entry)}</td>'
                 "</tr>"
             )
         log_tbl = (
             '<div class="table-wrap"><table>'
-            "<thead><tr><th>Thời gian</th><th>Tiêu đề</th><th>Loại</th><th>Mức độ</th>"
-            "<th>Z Desk</th><th>Discord</th></tr></thead>"
+            "<thead><tr><th>Thời gian</th><th>Nội dung cảnh báo</th><th>Mức độ</th>"
+            "<th>Discord</th></tr></thead>"
             f'<tbody>{"".join(log_rows)}</tbody></table></div>'
         )
     else:
@@ -1439,16 +1449,10 @@ def render_thong_bao(data: dict[str, Any]) -> str:
     return f"""
 <div class="cards">
   <div class="card">
-    <div class="card-label">Trần Z Desk (1 giờ gần nhất)</div>
-    <div class="card-value">{zd["da_gui"]} / {gioi_han}</div>
-    <div class="meter {"full" if zd["con_lai"] == 0 else ""}"><span style="width:{zd_pct}%"></span></div>
-    <div class="card-sub">Còn lại: {zd["con_lai"]} suất · Chờ outbox: {zd["cho_gui_lai"]}</div>
-  </div>
-  <div class="card">
     <div class="card-label">Trần Discord (1 giờ gần nhất)</div>
     <div class="card-value">{dc["da_gui"]} / {gioi_han}</div>
     <div class="meter {"full" if dc["con_lai"] == 0 else ""}"><span style="width:{dc_pct}%"></span></div>
-    <div class="card-sub">Còn lại: {dc["con_lai"]} suất · Chờ outbox: {dc["cho_gui_lai"]}</div>
+    <div class="card-sub">Còn lại: {dc["con_lai"]} suất · Chờ gửi: {dc["cho_gui_lai"]}</div>
   </div>
   <div class="card">
     <div class="card-label">Kênh Discord Webhook</div>
@@ -1470,8 +1474,8 @@ def render_thong_bao(data: dict[str, Any]) -> str:
 
 <div class="card">
   <div class="card-header">
-    <h2 class="card-title">Thông báo đã gửi gần đây</h2>
-    <span class="muted">Chỉ lưu metadata (thời gian, tiêu đề, kênh); không lưu nội dung nhạy cảm</span>
+    <h2 class="card-title">Nhật ký thông báo</h2>
+    <span class="muted">Tin quá 24 giờ hoặc thiếu thời điểm phát sinh sẽ không được gửi lại.</span>
   </div>
   {log_tbl}
 </div>

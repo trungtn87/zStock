@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import sys
 import types
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
-from zstock import data, thi_truong
+from zstock import data, theo_doi
 
 
 class _FakeDataFrame:
@@ -141,20 +141,14 @@ def test_vnstock_provider_lich_su_chi_so_va_danh_sach(monkeypatch):
     assert prov.danh_sach() == ["FPT", "HPG", "VNM"]
 
 
-def test_thi_truong_dung_vnstock_provider(monkeypatch):
+def test_theo_doi_dung_gia_dong_cua_vnstock(monkeypatch):
     monkeypatch.setitem(sys.modules, "vnstock", _tao_module_vnstock_gia())
     monkeypatch.setenv("ZSTOCK_PROVIDER", "vnstock")
     data.get_provider.cache_clear()
 
-    gia = thi_truong.gia_hien_tai("FPT")
-    assert gia["nguon"] == "vnstock (chua kiem chung)"
-    assert gia["ma"] == "FPT"
-    assert gia["gia"] == 124_000.0
-    assert gia["thay_doi_pct"] == pytest.approx(round((124_000 / 122_500 - 1) * 100, 2))
-
-    loc = thi_truong.loc_vn100({"pe_max": 20, "roe_min": 15})
-    assert loc["nguon"] == "vnstock (chua kiem chung)"
-    assert loc["so_ma"] == 3
+    gia, nguon, ngay = theo_doi._lay_gia("FPT", datetime(2026, 12, 21))
+    assert nguon == "vnstock (chua kiem chung)"
+    assert gia == 124_000.0 and ngay == "2026-12-21"
 
 
 def test_provider_khong_hop_le(monkeypatch):

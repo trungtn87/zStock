@@ -27,7 +27,6 @@ class TinHieu:
     tieu_de: str
     noi_dung: str
     gap: bool = False
-    noi_dung_discord: str | None = None
     thong_tin: dict | None = None
 
 
@@ -159,11 +158,6 @@ def danh_gia_va_loc(
                         tieu_de=f"[{NHAN_TAM_THOI}] {tin.tieu_de}",
                         noi_dung=f"{tin.noi_dung} ({NHAN_TAM_THOI})",
                         gap=tin.gap,
-                        noi_dung_discord=(
-                            f"{tin.noi_dung_discord} ({NHAN_TAM_THOI})"
-                            if tin.noi_dung_discord is not None
-                            else None
-                        ),
                         thong_tin=tin.thong_tin,
                     )
                 )

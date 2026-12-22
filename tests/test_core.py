@@ -1,11 +1,13 @@
 import json
-from datetime import datetime
+import subprocess
+import sys
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from zstock import danh_muc, db, indicators, notify, theo_doi, thi_truong
+from zstock import danh_muc, data, db, indicators, notify, theo_doi
 
 
 def test_rsi_tang_deu_la_100_va_giam_deu_la_0():
@@ -21,28 +23,43 @@ def test_ma_va_atr_gia_tri_biet_truoc():
 
 
 def test_chi_bao_du_lieu_gia_on_dinh():
-    a = thi_truong.chi_bao("FPT")
-    assert a == thi_truong.chi_bao("fpt")
+    prov = data.get_provider()
+    tu, den = date(2025, 1, 1), date(2025, 12, 31)
+    a = indicators.tat_ca(prov.lich_su("FPT", tu, den))
+    assert a == indicators.tat_ca(prov.lich_su(data.chuan_hoa_ma("fpt"), tu, den))
     assert a["ma200"] is not None and 0 <= a["rsi14"] <= 100
-    assert "khong phai gia that" in a["nguon"]
+    assert "khong phai gia that" in prov.nguon
 
 
 def test_gia_va_lich_su():
-    g = thi_truong.gia_hien_tai("HPG")
-    assert g["gia"] > 0
-    h = thi_truong.lich_su_gia("HPG", "2025-01-01", "2025-01-31")
-    assert 15 <= len(h["phien"]) <= 23
+    assert danh_muc._gia("HPG") > 0
+    bars = data.get_provider().lich_su("HPG", date(2025, 1, 1), date(2025, 1, 31))
+    assert 15 <= len(bars) <= 23
     with pytest.raises(ValueError):
-        thi_truong.lich_su_gia("HPG", "2025-02-01", "2025-01-01")
-    with pytest.raises(ValueError):
-        thi_truong.gia_hien_tai("../x")
+        data.chuan_hoa_ma("../x")
 
 
-def test_mau_zdesk_dung_ssi_cho_ca_hai_server():
-    mau = Path(__file__).resolve().parent.parent / "zdesk.servers.example.json"
-    servers = json.loads(mau.read_text(encoding="utf-8"))["servers"]
-    for ten in ("z-stock-thi-truong", "z-stock-danh-muc"):
-        assert servers[ten]["env"]["ZSTOCK_PROVIDER"] == "ssi"
+def test_import_toan_bo_goi_khi_chan_mcp():
+    # Dùng tiến trình sạch để các module đã nạp khi thu thập test không che mất import.
+    code = """
+import importlib, pkgutil, sys
+class Chan:
+    def find_spec(self, fullname, *args):
+        if fullname.split(".")[0] == "mcp":
+            raise AssertionError(fullname)
+sys.meta_path.insert(0, Chan())
+import zstock
+for m in pkgutil.walk_packages(zstock.__path__, "zstock."):
+    importlib.import_module(m.name)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=15)
+
+
+def test_src_khong_con_kenh_cu():
+    src = Path(__file__).resolve().parents[1] / "src"
+    for p in src.rglob("*.py"):
+        text = p.read_text(encoding="utf-8").lower()
+        assert "zdesk" not in text and "z desk" not in text, p
 
 
 def test_gia_danh_muc_uu_tien_gia_hien_tai(monkeypatch):
@@ -62,28 +79,6 @@ def test_gia_danh_muc_tu_choi_gia_hien_tai_loi(monkeypatch, phan_hoi):
     monkeypatch.setattr(danh_muc, "get_provider", lambda: prov)
     with pytest.raises(ValueError, match="Không có giá cho FPT"):
         danh_muc._gia("FPT")
-
-
-def test_loc_vn100():
-    r = thi_truong.loc_vn100({"pe_max": 12})
-    assert all(x["pe"] <= 12 for x in r["ket_qua"])
-    assert thi_truong.loc_vn100({"pe_max": 12, "rsi_max": 100})["so_ma"] == r["so_ma"]
-    with pytest.raises(ValueError):
-        thi_truong.loc_vn100({"bay": 1})
-
-
-@pytest.mark.parametrize("truong", ["pe", "pb"])
-def test_loc_vn100_chi_nhan_dinh_gia_duong_van_nhan_rsi_bang_0(monkeypatch, truong):
-    gia_tri = {"AAA": -1, "BBB": 0, "CCC": 2, "DDD": 3, "EEE": None}
-    prov = SimpleNamespace(
-        nguon="giả", danh_sach=lambda: list(gia_tri),
-        chi_so_tai_chinh=lambda ma: {truong: gia_tri[ma]},
-        lich_su=lambda ma, tu, den: [],
-    )
-    monkeypatch.setattr(thi_truong, "get_provider", lambda: prov)
-    monkeypatch.setattr(indicators, "tat_ca", lambda bars: {"rsi14": 0})
-    r = thi_truong.loc_vn100({f"{truong}_max": 2, "rsi_max": 0})
-    assert r["ket_qua"] == [{"ma": "CCC", truong: 2, "rsi14": 0}]
 
 
 def test_gia_von_binh_quan_va_lai_lo_da_chot():
@@ -121,20 +116,6 @@ def test_canh_bao_them_xem_xoa():
         danh_muc.dat_canh_bao("HPG", "ngang", 1)
 
 
-def test_cong_cu_ghi_khong_duoc_danh_dau_chi_doc():
-    tools = {t.name: t for t in __import__("asyncio").run(danh_muc.build().list_tools())}
-    assert tools["xem_danh_muc"].annotations.readOnlyHint is True
-    for ten in ("ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao"):
-        assert tools[ten].annotations.readOnlyHint is False
-    assert set(tools) == {
-        "xem_danh_muc", "lai_lo", "xem_canh_bao", "xem_theo_doi",
-        "ghi_giao_dich", "dat_canh_bao", "xoa_canh_bao",
-        "them_theo_doi", "xoa_theo_doi",
-    }
-    tt = {t.name for t in __import__("asyncio").run(thi_truong.build().list_tools())}
-    assert tt == {"gia_hien_tai", "lich_su_gia", "chi_bao", "chi_so_tai_chinh", "loc_vn100"}
-
-
 def test_theo_doi_ngoai_gio_khong_lam_gi():
     danh_muc.dat_canh_bao("FPT", "tren", 1)
     assert theo_doi.chay(datetime(2026, 12, 19, 10, 0))["da_chay"] is False  # thứ Bảy
@@ -146,19 +127,10 @@ def test_theo_doi_bao_mot_lan_roi_len_dan_lai(tmp_path):
     now = datetime(2026, 12, 21, 10, 0)
     assert theo_doi.chay(now)["da_bao"] == 1
     assert theo_doi.chay(now)["da_bao"] == 0
-    tin = [json.loads(l) for l in notify.outbox_path().read_text(encoding="utf-8").splitlines()]
+    tin = [json.loads(l) for l in notify.discord_outbox_path().read_text(encoding="utf-8").splitlines()]
     assert len(tin) == 1 and tin[0]["tieu_de"].startswith("FPT") and tin[0]["gap"] is False
     with db.connect() as c:  # giá quay về phía kia ngưỡng → lên đạn lại
         c.execute("UPDATE canh_bao SET gia = 1000000000 WHERE id = ?", (cb["id"],))
     theo_doi.chay(now)
     with db.connect() as c:
         assert c.execute("SELECT da_bao FROM canh_bao").fetchone()[0] == 0
-
-
-def test_notify_cat_do_dai_va_gui_lai(monkeypatch, tmp_path):
-    notify.gui("x" * 100, "y" * 500)
-    t = json.loads(notify.outbox_path().read_text(encoding="utf-8"))
-    assert len(t["tieu_de"]) == 60 and len(t["noi_dung"]) == 300
-    assert notify.DISCLAIMER in t["noi_dung"]
-    monkeypatch.setattr(notify, "_goi", lambda tin: True)
-    assert notify.gui_lai() == 1 and not notify.outbox_path().exists()

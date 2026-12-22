@@ -398,8 +398,7 @@ def test_mat_nguon_chia_khong_mat_gia(canh, so_ngay, nhac):
     kq = theo_doi.chay(NOW)
     assert kq["loi_ma"] == kq["loi_lien_tiep"] == 0
     assert kq["da_bao_vong_doi"] == 1 and len(tin) == 2
-    for nd in (tin[-1][1], tin[-1][2]["noi_dung_discord"]):
-        assert ("chưa kiểm tra được chia cổ phiếu" in nd) == nhac
+    assert ("chưa kiểm tra được chia cổ phiếu" in tin[-1][1]) == nhac
 
 
 def test_khong_tra_khi_tat_va_khong_chan_tuong_lai(canh):

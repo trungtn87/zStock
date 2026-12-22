@@ -55,7 +55,7 @@ Với mức cản `R`:
 
 ## 2. Quy tắc "cổ phiếu tốt" *(tham khảo — Owner đã chốt BỎ quét VN100 theo lịch)*
 
-> **Cập nhật quyết định của Owner:** **Tắt hẳn quét VN100 định kỳ.** Danh sách mã được theo dõi do Owner tự quản (bảng `theo_doi` và danh mục nắm giữ). Phần dưới giữ lại làm số liệu tham khảo nếu sau này Owner tự lọc tay qua MCP `loc_vn100`.
+> **Cập nhật quyết định của Owner:** **Tắt hẳn quét VN100 định kỳ.** Danh sách mã được theo dõi do Owner tự quản (bảng `theo_doi` và danh mục nắm giữ). Phần dưới giữ lại làm số liệu tham khảo khi tự đối chiếu các mã.
 
 Thử nghiệm trực tiếp trên **100/100 mã VN100** với dữ liệu thật lấy ngày `2026-12-21` (100 mã có đủ chỉ số Vietcap IQ, 100 mã có `>= 251` nến SSI, **0 lỗi**).
 
@@ -191,19 +191,19 @@ Trong giai đoạn `2025-11-16 → 2026-12-21`, rổ VN100 **giảm mạnh**:
 
 ---
 
-## 5. Chống báo spam & giới hạn 6 thông báo/giờ/kênh
+## 5. Chống báo spam & giới hạn 6 thông báo/giờ trên Discord
 
-Trên `main` đã có cả **Z Desk** (`zdesk notify --nguon z-stock`) và **Discord webhook** (PR #3, `21f3ede`). **Trần 6 thông báo/giờ tính riêng cho từng kênh.**
+Web cục bộ hiển thị nhật ký cảnh báo tại `/thong-bao`. Discord gửi tối đa **6 tin trong một giờ**. Khi chưa cấu hình webhook, gặp lỗi hoặc chạm trần, tin được xếp hàng. Tin gửi lại ghi rõ giờ phát sinh. Tin quá 24 giờ hoặc thiếu thời điểm phát sinh được ghi nhật ký là **quá hạn, không gửi** và bỏ khỏi hàng chờ.
 
 **Quyết định đã chốt của Owner (Câu 5):**
 1. **Chỉ báo khi tín hiệu *xuất hiện lại*:** mỗi `(mã, loại_tín_hiệu)` chỉ báo khi điều kiện chuyển từ **tắt → bật** (điều kiện đã tắt ở lần kiểm tra trước rồi mới bật lại), **không** dùng số phiên nghỉ cố định (cooldown N phiên). Trạng thái lưu bền trên đĩa/DB.
 2. **Riêng lần chạy `11:00` (nến ngày chưa đóng):** tín hiệu gắn nhãn `"tạm thời (nến chưa đóng)"` và **không khoá chống lặp** bằng tín hiệu tạm — nếu đến `15:10` điều kiện không còn thì không coi là tín hiệu đã báo.
 3. **Không dùng bản digest VN100** (vì Owner đã chốt bỏ quét VN100 theo lịch).
-4. **Bảng xếp ưu tiên khi gần chạm trần 6 tin/giờ/kênh:**
+4. **Bảng xếp ưu tiên khi gần chạm trần 6 tin/giờ trên Discord:**
 
-| Mức | Loại thông báo | Hành xử khi gần chạm trần 6 tin/giờ/kênh |
+| Mức | Loại thông báo | Hành xử khi gần chạm trần 6 tin/giờ trên Discord |
 |---:|---|---|
-| **1 (Cao nhất)** | Mất/phục hồi nguồn dữ liệu (`--gap`), cảnh báo giá thủ công Owner tự đặt | Luôn ưu tiên gửi ngay |
+| **1 (Cao nhất)** | Mất/phục hồi nguồn dữ liệu, cảnh báo giá thủ công Owner tự đặt | Luôn ưu tiên gửi ngay |
 | **2** | "Cân nhắc bán" (đang có lãi + gặp cản kỹ thuật) | Gửi ngay; nếu nhiều mã cùng lượt thì gộp 1 tin |
 | **3** | "Cân nhắc mua thêm" (mã trong danh mục) | Tối đa 1–2 tin/giờ, phần còn lại gộp vào bản cuối lượt |
 
@@ -220,7 +220,7 @@ Mọi thông báo đều có hậu tố cố định: `"Tín hiệu theo quy t�
 | **Cảnh báo giá thủ công** (hiện có) | Mỗi **5 phút**, T2–T6, 9:00–15:00 | ~1 lần/mã có cảnh báo/lượt (`TTL = 60s`) | Nhẹ, đảm bảo kịp thời cho ngưỡng giá Owner tự đặt. |
 | **Kiểm tra quy tắc kỹ thuật** (hai danh sách: nắm giữ & theo dõi) | **3 lần/ngày**: **11:00**, **14:15**, **15:10** (T2–T6) | Lịch sử SSI cached 1 ngày (`TTL = 86.400s`) | Lần `11:00` đánh dấu tạm thời (nến chưa đóng); `14:15` kịp cân nhắc trước ATC; `15:10` sau khi có nến đóng cửa. |
 | **Quét VN100 định kỳ** | **ĐÃ TẮT** | 0 | Owner tự quản hai danh sách (theo dõi / nắm giữ). |
-| **Chỉ số tài chính Vietcap IQ** | Chỉ lấy theo yêu cầu cho mã trong hai danh sách hoặc `loc_vn100` (giữ `TTL = 7 ngày`, `Crawl-delay 10s`) | Rất ít (~số mã trong danh sách Owner) | Không cần job đêm quét 100 mã VN100 nữa. |
+| **Chỉ số tài chính Vietcap IQ** | Chỉ lấy theo yêu cầu cho mã trong hai danh sách (giữ `TTL = 7 ngày`, `Crawl-delay 10s`) | Rất ít (~số mã trong danh sách Owner) | Không cần job đêm quét 100 mã VN100 nữa. |
 
 ---
 
@@ -272,7 +272,7 @@ Khi bật quy tắc vòng đời và dùng `ssi`, mỗi lượt canh giá tra t�
 
 ### Trạng thái các quyết định của Owner
 - ~~**Câu 3 (quét VN100 "cổ phiếu tốt"):**~~ **ĐÃ BỎ** — Owner tự quản hai danh sách (`theo_doi` và nắm giữ), tắt hẳn quét VN100 định kỳ.
-- **Câu 5 (chống spam):** **ĐÃ CHỐT** — chỉ báo khi tín hiệu *xuất hiện lại* (tắt → bật), không dùng cooldown số phiên; trần 6 tin/giờ tính riêng cho từng kênh (Z Desk & Discord).
+- **Câu 5 (chống spam):** **ĐÃ CHỐT** — chỉ báo khi tín hiệu *xuất hiện lại* (tắt → bật), không dùng cooldown số phiên; trần 6 tin/giờ trên Discord.
 - **Câu 6 (lịch chạy):** **ĐÃ CHỐT** — cảnh báo giá thủ công giữ **5 phút/lần** (9:00–15:00 T2–T6); quy tắc kỹ thuật chạy **3 lần/ngày lúc 11:00, 14:15, 15:10** (lần 11:00 gắn nhãn tạm thời, không khoá chống lặp).
 
 ### Câu hỏi còn mở (CHỜ kết quả backtest dài hạn `feat/backtest`)

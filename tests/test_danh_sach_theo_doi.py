@@ -1,7 +1,6 @@
 """Test danh sách theo dõi, migration DB, khung quy tắc cắm-rút, và các bản sửa nhỏ."""
 from __future__ import annotations
 
-import asyncio
 import json
 import sqlite3
 from datetime import datetime
@@ -147,12 +146,12 @@ def test_quy_tac_gia_bao_mot_lan_xuat_hien_lai_va_cach_ly_loi(monkeypatch):
     r4 = theo_doi.chay_quy_tac(now_close, cac_quy_tac=rules)
     assert r4["da_bao"] == 1
 
-    # Kiểm tra nhãn tạm thời & disclaimer trong outbox Z Desk
-    tins = [json.loads(l) for l in notify.outbox_path().read_text(encoding="utf-8").splitlines()]
+    # Kiểm tra nhãn tạm thời & disclaimer trong tin Discord
+    tins = [json.loads(l) for l in notify.discord_outbox_path().read_text(encoding="utf-8").splitlines()]
     assert len(tins) == 3
     assert quy_tac.NHAN_TAM_THOI in tins[0]["tieu_de"]
     for t in tins:
-        assert notify.DISCLAIMER in t["noi_dung"]
+        assert notify._dinh_dang_discord(t).endswith(notify.DISCLAIMER)
 
 
 def test_tin_tam_thoi_11h_tat_luc_15h10_khong_khoa():
@@ -173,14 +172,6 @@ def test_tin_tam_thoi_11h_tat_luc_15h10_khong_khoa():
     assert r2["da_bao"] == 0
     with db.connect() as conn:
         assert quy_tac.doc_trang_thai_tin_hieu(conn, "VNM", "tam_thoi") is False
-
-
-def test_mcp_annotations_cho_theo_doi():
-    tools = {t.name: t for t in asyncio.run(danh_muc.build().list_tools())}
-    assert tools["xem_theo_doi"].annotations.readOnlyHint is True
-    assert tools["them_theo_doi"].annotations.readOnlyHint is False
-    assert tools["xoa_theo_doi"].annotations.readOnlyHint is False
-    assert tools["xoa_theo_doi"].annotations.destructiveHint is True
 
 
 def test_notify_in_an_toan_cp1252(monkeypatch, capsys):

@@ -17,10 +17,6 @@ def db_path() -> Path:
     return Path(os.environ.get("ZSTOCK_DB") or data_dir() / "zstock.db")
 
 
-def outbox_path() -> Path:
-    return data_dir() / "notify_outbox.jsonl"
-
-
 def discord_config_path() -> Path:
     return data_dir() / "discord.json"
 

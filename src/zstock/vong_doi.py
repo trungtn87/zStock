@@ -646,30 +646,26 @@ class ChienLuocVongDoi:
 
         tieu_de = f"{du_lieu.ma}: {ten_th}"
         if loai == LOAI_HET_MUC:
-            noi_dung_chung = (
+            noi_dung = (
                 f"{du_lieu.ma} giá {_dinh_dang_gia(gia)}, vốn BQ {_dinh_dang_gia(gv_bq)} "
                 f"({dau}{lai_lo_pct:.2f}% sau phí/thuế){cb_txt}. "
                 f"Đã hết mức mua thêm, mã đang lỗ so với vốn bình quân. "
                 f"Bước: {nhan_buoc}. Tiếp: {moc_tiep}."
             )
         else:
-            noi_dung_chung = (
+            noi_dung = (
                 f"{du_lieu.ma} giá {_dinh_dang_gia(gia)}, vốn BQ {_dinh_dang_gia(gv_bq)} "
                 f"({dau}{lai_lo_pct:.2f}% sau phí/thuế){cb_txt}. "
                 f"Bước: {nhan_buoc}. Tiếp: {moc_tiep}."
             )
 
-        # Discord TUYỆT ĐỐI không chứa số lượng cổ phiếu hay tổng vốn
-        noi_dung_discord = noi_dung_chung
-        noi_dung_zdesk = noi_dung_chung
         gap = loai in (LOAI_CHOT_HET, LOAI_HET_MUC)
 
         return TinHieu(
             loai=loai,
             tieu_de=tieu_de,
-            noi_dung=noi_dung_zdesk,
+            noi_dung=noi_dung,
             gap=gap,
-            noi_dung_discord=noi_dung_discord,
             thong_tin={
                 "ma": du_lieu.ma,
                 "loai_ngan": ten_th,
@@ -795,22 +791,18 @@ class ChienLuocVongDoi:
         return None
 
 
-def dinh_dang_tom_tat(tin_ds: list[TinHieu]) -> tuple[str, str, str, bool]:
-    """Gộp nhiều tín hiệu cùng một lượt thành MỘT tin tóm tắt duy nhất.
-
-    Trả về `(tieu_de, noi_dung_zdesk, noi_dung_discord, gap)`.
-    """
+def dinh_dang_tom_tat(tin_ds: list[TinHieu]) -> tuple[str, str, bool]:
+    """Gộp tín hiệu cùng lượt, không đưa số lượng cổ phiếu hay tổng vốn vào tin."""
     if len(tin_ds) == 1:
         t = tin_ds[0]
-        return (t.tieu_de, t.noi_dung, t.noi_dung_discord or t.noi_dung, t.gap)
+        return t.tieu_de, t.noi_dung, t.gap
 
     ma_ds = [
         (t.thong_tin or {}).get("ma", t.tieu_de.split(":", 1)[0])
         for t in tin_ds
     ]
     tieu_de = f"Vòng đời: {len(tin_ds)} mã chạm mốc ({', '.join(ma_ds)})"
-    dong_discord: list[str] = []
-    dong_zdesk: list[str] = []
+    cac_dong: list[str] = []
     gap = any(t.gap for t in tin_ds)
 
     for t in tin_ds:
@@ -828,16 +820,11 @@ def dinh_dang_tom_tat(tin_ds: list[TinHieu]) -> tuple[str, str, str, bool]:
                 f"BQ {_dinh_dang_gia(info['gv_bq'])} ({dau}{info['lai_lo_pct']:.2f}%){cb_txt}, "
                 f"{info['buoc']}, tiếp: {info['moc_tiep']}"
             )
-            dong_discord.append(dong)
-            dong_zdesk.append(
-                f"{info['ma']}:{info['loai_ngan']} {_dinh_dang_gia(info['gia'])}"
-                f"/BQ {_dinh_dang_gia(info['gv_bq'])} ({dau}{info['lai_lo_pct']:.1f}%){cb_txt}"
-            )
+            cac_dong.append(dong)
         else:
-            dong_discord.append(f"- {t.noi_dung_discord or t.noi_dung}")
-            dong_zdesk.append(t.noi_dung)
+            cac_dong.append(f"- {t.noi_dung}")
 
-    return tieu_de, "; ".join(dong_zdesk), "\n".join(dong_discord), gap
+    return tieu_de, "\n".join(cac_dong), gap
 
 
 def nap_quy_tac_vong_doi(config_path: Path | None = None) -> ChienLuocVongDoi | None:
