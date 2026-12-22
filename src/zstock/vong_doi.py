@@ -3,7 +3,7 @@
 Luật cứng:
 - Chỉ báo tín hiệu theo quy tắc Owner đã chốt; KHÔNG đặt lệnh, KHÔNG nối môi giới.
 - Mặc định TẮT: chỉ chạy khi bật trong `quy_tac.json` VÀ có file `chien_luoc.json` hợp lệ.
-- KHÔNG bịa `von_toi_da_moi_ma_vnd`: nếu để trống (null), không báo "mua thêm" và ghi log nhắc Owner.
+- Không giới hạn theo vốn cần có: mỗi phần mua cố định `so_luong_moi_phan` (Owner chốt `100` cp, lô tối thiểu).
 - Giá vốn dùng nguyên tắc bình quân gia quyền (`binh_quan`), khớp chính xác `db.replay()`.
 - Lãi/lỗ ròng tính SAU phí mua 0,15%, phí bán 0,15%, thuế bán 0,10% (theo cấu hình).
 - Discord KHÔNG nhận số lượng cổ phiếu hay tổng vốn.
@@ -55,12 +55,11 @@ class CauHinhVongDoi:
     muc_mua_them_pct: float
     dung_sai_hoa_von_pct: float
     so_lan_mua_them_toi_da: int
-    ty_le_von_moi_phan: float
+    so_luong_moi_phan: int
     kieu_gia_von_sau_ban: str
     phi_mua: float
     phi_ban: float
     thue_ban: float
-    von_toi_da_moi_ma_vnd: float | None = None
 
 
 def _la_so(val) -> bool:
@@ -71,7 +70,6 @@ def doc_cau_hinh_chien_luoc(path: Path | None = None) -> CauHinhVongDoi | None:
     """Đọc và kiểm tra `chien_luoc.json`.
 
     Trả về `None` (và ghi log rõ lý do) nếu thiếu file, chưa xác nhận, hoặc tham số sai.
-    Không bao giờ tự bịa `von_toi_da_moi_ma_vnd` khi Owner chưa điền.
     """
     p = path or chien_luoc_config_path()
     if not p.exists():
@@ -95,7 +93,7 @@ def doc_cau_hinh_chien_luoc(path: Path | None = None) -> CauHinhVongDoi | None:
         "muc_mua_them_pct",
         "dung_sai_hoa_von_pct",
         "so_lan_mua_them_toi_da",
-        "ty_le_von_moi_phan",
+        "so_luong_moi_phan",
         "phi_mua",
         "phi_ban",
         "thue_ban",
@@ -121,7 +119,12 @@ def doc_cau_hinh_chien_luoc(path: Path | None = None) -> CauHinhVongDoi | None:
         log.warning("so_lan_mua_them_toi_da không hợp lệ (%r) — quy tắc %s không chạy.", so_lan, TEN_QUY_TAC)
         return None
 
-    for key in ("muc_chot_loi_pct", "muc_mua_them_pct", "ty_le_von_moi_phan"):
+    so_luong_phan = data["so_luong_moi_phan"]
+    if not isinstance(so_luong_phan, int) or isinstance(so_luong_phan, bool) or so_luong_phan <= 0:
+        log.warning("so_luong_moi_phan không hợp lệ (%r) — quy tắc %s không chạy.", so_luong_phan, TEN_QUY_TAC)
+        return None
+
+    for key in ("muc_chot_loi_pct", "muc_mua_them_pct"):
         if not _la_so(data[key]) or float(data[key]) <= 0:
             log.warning("%s không hợp lệ (%r) — quy tắc %s không chạy.", key, data[key], TEN_QUY_TAC)
             return None
@@ -145,34 +148,16 @@ def doc_cau_hinh_chien_luoc(path: Path | None = None) -> CauHinhVongDoi | None:
         log.warning("Tổng phi_ban + thue_ban phải < 1 — quy tắc %s không chạy.", TEN_QUY_TAC)
         return None
 
-    raw_cap = data.get("von_toi_da_moi_ma_vnd")
-    von_toi_da: float | None = None
-    if raw_cap is None or (isinstance(raw_cap, str) and not raw_cap.strip()):
-        log.warning(
-            "Chưa điền von_toi_da_moi_ma_vnd trong %s — Z Stock sẽ KHÔNG báo 'mua thêm' có tính hạn mức; "
-            "Owner vui lòng tự điền hạn mức vốn tối đa mỗi mã (VND).",
-            p,
-        )
-    elif _la_so(raw_cap) and float(raw_cap) > 0:
-        von_toi_da = float(raw_cap)
-    else:
-        log.warning(
-            "von_toi_da_moi_ma_vnd không hợp lệ (%r) — quy tắc %s không chạy.",
-            raw_cap, TEN_QUY_TAC,
-        )
-        return None
-
     return CauHinhVongDoi(
         muc_chot_loi_pct=float(data["muc_chot_loi_pct"]),
         muc_mua_them_pct=float(data["muc_mua_them_pct"]),
         dung_sai_hoa_von_pct=float(data["dung_sai_hoa_von_pct"]),
         so_lan_mua_them_toi_da=so_lan,
-        ty_le_von_moi_phan=float(data["ty_le_von_moi_phan"]),
+        so_luong_moi_phan=so_luong_phan,
         kieu_gia_von_sau_ban=kieu,
         phi_mua=phi_mua,
         phi_ban=phi_ban,
         thue_ban=thue_ban,
-        von_toi_da_moi_ma_vnd=von_toi_da,
     )
 
 
@@ -563,29 +548,7 @@ class ChienLuocVongDoi:
         # Ưu tiên 3 & 4: giảm <= -muc_mua_them_pct so với GV BQ sau phí/thuế.
         if lai_lo_pct <= -self.cfg.muc_mua_them_pct + _EPS:
             if so_lan_da_mua_them < self.cfg.so_lan_mua_them_toi_da:
-                if self.cfg.von_toi_da_moi_ma_vnd is None:
-                    log.warning(
-                        "%s chạm mức mua thêm nhưng chưa điền von_toi_da_moi_ma_vnd — không báo mua thêm.",
-                        du_lieu.ma,
-                    )
-                    return None
-                von_da_dung = (
-                    du_lieu.von_da_dung
-                    if du_lieu.von_da_dung > 0
-                    else du_lieu.so_luong * gv_bq
-                )
-                von_phan_1 = (
-                    du_lieu.von_phan_1
-                    if du_lieu.von_phan_1 > 0
-                    else von_da_dung / so_phan
-                )
-                von_them = von_phan_1 * self.cfg.ty_le_von_moi_phan
-                if von_da_dung + von_them > self.cfg.von_toi_da_moi_ma_vnd + 1e-6:
-                    log.warning(
-                        "%s vượt hạn mức von_toi_da_moi_ma_vnd — không báo mua thêm.",
-                        du_lieu.ma,
-                    )
-                    return None
+                # Owner chốt mua cố định so_luong_moi_phan (100 cp), không giới hạn theo vốn cần có.
                 return self._tao_tin_hieu(
                     LOAI_MUA_THEM,
                     du_lieu,
