@@ -287,6 +287,63 @@ def test_danh_muc_va_giao_dich_va_tu_choi_ban_qua(web_srv, monkeypatch):
     assert "DỮ LIỆU GIẢ" in body_dm
 
 
+@pytest.mark.parametrize("bang_cu", [False, True])
+def test_vong_doi_hien_thi_mot_phan_cho_bon_lan_khop(web_srv, bang_cu):
+    config.chien_luoc_config_path().write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
+    for gia in (100_000, 99_000, 98_000, 97_000):
+        danh_muc.ghi_giao_dich("FPT", "mua", 25, gia, "2026-01-02")
+    if bang_cu:
+        # Bảng lưu từ phiên bản đếm mỗi lần khớp là một phần, chưa đồng bộ lại.
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE vong_doi SET so_phan = 4, so_lan_mua_them = 3, buoc = 'mua_them_3_lan', "
+                "moc_hoa_von = 98895, moc_mua_them = NULL WHERE ma = 'FPT'"
+            )
+
+    st, _, body = _req(web_srv, "GET", "/vong-doi")
+    assert st == 200 and "Giữ 1/4 phần" in body
+    assert "Số lần đã mua thêm: <strong>0</strong>" in body
+    assert body.count("<td>Phần ") == 1
+    assert '<td>Phần 1</td><td>2026-01-02</td><td class="num">100</td><td class="num">98,500</td>' in body
+    assert 'Mốc hoà vốn</div><div class="v">—</div>' in body
+
+
+@pytest.mark.parametrize("co_cfg", [True, False])
+def test_vong_doi_mua_cung_ngay_chua_dong_bo(co_cfg):
+    path = config.chien_luoc_config_path()
+    path.write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
+    danh_muc.ghi_giao_dich("FPT", "mua", 50, 100_000, "2026-01-02")
+    if not co_cfg:
+        path.unlink()
+        # Khi giá vốn và số phần vẫn khớp, có thể dùng mốc đã lưu.
+        item = web._tai_du_lieu_vong_doi(web.get_provider())["dang_giu"][0]
+        assert round(item["moc_chot"]) == 110_441
+
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO giao_dich (ma, mua_ban, so_luong, gia, ngay) "
+            "VALUES ('FPT', 'mua', 50, 80000, '2026-01-02')"
+        )
+
+    item = web._tai_du_lieu_vong_doi(web.get_provider())["dang_giu"][0]
+    assert item["so_phan"] == 1 and item["gv_bq"] == 90_000
+    if co_cfg:
+        assert round(item["moc_chot"]) == 99_397
+        assert round(item["moc_mua_them"]) == 81_325
+    else:
+        assert item["moc_chot"] is item["moc_mua_them"] is item["moc_hoa_von"] is None
+
+
+def test_vong_doi_doi_muc_chot_loi_sau_khi_luu_moc():
+    path = config.chien_luoc_config_path()
+    path.write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
+    danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
+    path.write_text(json.dumps({**OWNER_PARAMS, "muc_chot_loi_pct": 20.0}), encoding="utf-8")
+
+    item = web._tai_du_lieu_vong_doi(web.get_provider())["dang_giu"][0]
+    assert round(item["moc_chot"]) == 120_481
+
+
 def test_vong_doi_hien_thi_dung_tu_bang_vong_doi_va_replay(web_srv, monkeypatch):
     config.chien_luoc_config_path().write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
 

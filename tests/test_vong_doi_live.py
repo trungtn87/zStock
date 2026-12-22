@@ -171,6 +171,111 @@ def test_suy_ra_lot_khop_replay_bao_gom_ban_phan_va_mo_lai_vong():
         )
 
 
+def _suy_ra_khop_replay(rows):
+    vd = vong_doi.suy_ra_vong_doi(rows)
+    for ma, vi_the in db.replay(rows).items():
+        assert {k: vd[ma][k] for k in vi_the} == vi_the
+    return vd
+
+
+def test_bon_lan_khop_cung_ngay_chi_mot_phan():
+    rows = [
+        {"id": i, "ma": "FPT", "mua_ban": "mua", "so_luong": 25, "gia": gia, "ngay": "2026-01-02"}
+        for i, gia in enumerate([100_000, 99_000, 98_000, 97_000], start=1)
+    ]
+    vd = _suy_ra_khop_replay(rows[::-1])["FPT"]
+    assert vd["so_phan"] == 1 and vd["buoc"] == "giu_1_phan"
+    assert vd["so_lan_mua_them"] == vd["tong_lan_mua_them"] == 0
+    assert vd["gv_bq"] == 98_500 and vd["von_phan_1"] == 9_850_000
+    assert vd["lots"] == [{
+        "phan": 1, "so_luong": 100, "gia_mua": 98_500, "von_goc": 9_850_000,
+        "von": 9_850_000, "ngay": "2026-01-02", "gd_id": 1,
+    }]
+
+
+def test_mua_them_khop_nhieu_lan_ngay_thu_hai():
+    rows = [
+        {"id": 1, "ma": "FPT", "mua_ban": "mua", "so_luong": 100, "gia": 100_000, "ngay": "2026-01-02"},
+        {"id": 2, "ma": "FPT", "mua_ban": "mua", "so_luong": 25, "gia": 90_000, "ngay": "2026-01-05"},
+        {"id": 3, "ma": "FPT", "mua_ban": "mua", "so_luong": 75, "gia": 88_000, "ngay": "2026-01-05"},
+    ]
+    vd = _suy_ra_khop_replay(rows)["FPT"]
+    assert vd["so_phan"] == 2
+    assert vd["so_lan_mua_them"] == vd["tong_lan_mua_them"] == 1
+    assert vd["gv_bq"] == 94_250
+    assert vd["lots"][1] == {
+        "phan": 2, "so_luong": 100, "gia_mua": 88_500, "von_goc": 8_850_000,
+        "von": 9_425_000, "ngay": "2026-01-05", "gd_id": 2,
+    }
+
+
+@pytest.mark.parametrize("sl_ban, sl_cac_phan, so_vong_dong", [(20, [25, 10], 0), (45, [10], 1)])
+def test_mua_lai_cung_ngay_sau_ban(sl_ban, sl_cac_phan, so_vong_dong):
+    # Giá vốn 4.115.000 / 45 không tròn, kiểm tra cả sai số khi bán hết rồi mua lại.
+    rows = [
+        {"id": i, "ma": "FPT", "mua_ban": loai, "so_luong": sl, "gia": gia, "ngay": "2026-01-02"}
+        for i, (loai, sl, gia) in enumerate([
+            ("mua", 10, 100_000), ("mua", 35, 89_000), ("ban", sl_ban, 105_000),
+            ("mua", 4, 98_000), ("mua", 6, 97_000),
+        ], start=1)
+    ]
+    _suy_ra_khop_replay(rows[:3])
+    vd = _suy_ra_khop_replay(rows[::-1])["FPT"]
+    assert [lt["so_luong"] for lt in vd["lots"]] == sl_cac_phan
+    assert vd["lots"][-1]["gd_id"] == 4 and vd["lots"][-1]["gia_mua"] == 97_400
+    assert vd["so_vong_da_dong"] == so_vong_dong
+    assert vd["tong_lan_mua_them"] == len(sl_cac_phan) - 1
+
+
+def test_khop_cung_ngay_xen_ke_hai_ma():
+    rows = [
+        {"id": 1, "ma": "FPT", "mua_ban": "mua", "so_luong": 25, "gia": 100_000, "ngay": "2026-01-02"},
+        {"id": 2, "ma": "HPG", "mua_ban": "mua", "so_luong": 50, "gia": 25_000, "ngay": "2026-01-02"},
+        {"id": 3, "ma": "HPG", "mua_ban": "ban", "so_luong": 10, "gia": 26_000, "ngay": "2026-01-02"},
+        {"id": 4, "ma": "FPT", "mua_ban": "mua", "so_luong": 75, "gia": 98_000, "ngay": "2026-01-02"},
+        {"id": 5, "ma": "HPG", "mua_ban": "mua", "so_luong": 20, "gia": 24_000, "ngay": "2026-01-02"},
+    ]
+    vd = _suy_ra_khop_replay(rows)
+    assert vd["FPT"]["so_phan"] == 1 and vd["FPT"]["lots"][0]["gia_mua"] == 98_500
+    assert [lt["so_luong"] for lt in vd["HPG"]["lots"]] == [40, 20]
+
+
+def test_sua_ngay_gia_va_xoa_mot_lan_khop():
+    g1 = danh_muc.ghi_giao_dich("FPT", "mua", 25, 100_000, "2026-01-02")
+    g2 = danh_muc.ghi_giao_dich("FPT", "mua", 75, 98_000, "2026-01-02")
+
+    def doc_lai():
+        with db.connect() as conn:
+            vd = _suy_ra_khop_replay(conn.execute("SELECT * FROM giao_dich").fetchall())["FPT"]
+            row = conn.execute("SELECT * FROM vong_doi WHERE ma = 'FPT'").fetchone()
+            for k in ("so_phan", "so_lan_mua_them", "so_luong", "gv_bq", "von_da_dung", "buoc"):
+                assert row[k] == vd[k]
+            return vd
+
+    db.sua_giao_dich(g2["id"], "FPT", "mua", 75, 98_000, "2026-01-05")
+    assert doc_lai()["so_phan"] == 2
+    db.sua_giao_dich(g2["id"], "FPT", "mua", 75, 96_000, "2026-01-02")
+    vd = doc_lai()
+    assert vd["so_phan"] == 1 and vd["lots"][0]["gia_mua"] == 97_000
+    db.xoa_giao_dich(g1["id"])
+    vd = doc_lai()
+    assert vd["so_phan"] == 1 and vd["lots"][0]["gd_id"] == g2["id"]
+    assert vd["so_luong"] == 75 and vd["gv_bq"] == 96_000
+
+
+def test_them_lan_khop_cung_ngay_giu_co_khong_bao_lap(monkeypatch):
+    _bat_quy_tac(params=OWNER_PARAMS)
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 85_000.0}))
+    now = datetime(2026, 12, 22, 10, 0)
+    danh_muc.ghi_giao_dich("FPT", "mua", 25, 100_000, "2026-01-02")
+    assert theo_doi.chay(now)["da_bao_vong_doi"] == 1
+    danh_muc.ghi_giao_dich("FPT", "mua", 75, 98_000, "2026-01-02")
+    with db.connect() as conn:
+        assert quy_tac.doc_trang_thai_tin_hieu(conn, "FPT", vong_doi.LOAI_MUA_THEM)
+    assert theo_doi.chay(now + timedelta(minutes=5))["da_bao_vong_doi"] == 0
+    assert len(_doc_outbox()) == 1
+
+
 def test_mac_dinh_tat_va_thieu_cau_hinh_khong_chay(monkeypatch, caplog):
     danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
     monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 120_000.0}))
@@ -214,6 +319,27 @@ def test_mua_them_khong_gioi_han_von_voi_100_co_phieu(monkeypatch):
     assert r["vong_doi_bat"] is True
     assert r["da_bao_vong_doi"] == 1
     assert "MUA THÊM" in _doc_outbox()[0]["tieu_de"]
+
+
+@pytest.mark.parametrize(
+    "dang_giu, mua_them, hoa_von, chot",
+    [(100, 100, "95,381", "104,919"), (150, 100, "96,385", "106,023"), (150, 50, "97,891", "107,680")],
+)
+def test_moc_neu_mua_them_tinh_theo_von_binh_quan_moi(dang_giu, mua_them, hoa_von, chot):
+    _bat_quy_tac(params={**OWNER_PARAMS, "so_luong_moi_phan": mua_them})
+    qt = vong_doi.nap_quy_tac_vong_doi()
+    tin = qt.danh_gia(quy_tac.DuLieuMa(
+        ma="FPT", loai_danh_sach="nam_giu", bars=[], gia_hien_tai=90_000,
+        gia_von_tb=100_000, so_luong=dang_giu, nen_chua_dong=False, so_phan=1,
+    ))
+    assert tin.loai == vong_doi.LOAI_MUA_THEM
+    for msg in (tin.noi_dung, tin.noi_dung_discord):
+        assert "vốn BQ 100,000 (-10.36% sau phí/thuế)" in msg
+        assert f"Hoà vốn: {hoa_von}" in msg and f"Chốt +10%: {chot}" in msg
+        assert "nếu mua thêm ở giá 90,000" in msg.lower()
+        assert " cp" not in msg.lower() and "cổ phiếu" not in msg.lower()
+        assert f"{dang_giu * 100_000:,}" not in msg
+        assert f"{dang_giu * 100_000 + mua_them * 90_000:,}" not in msg
 
 
 def test_so_luong_moi_phan_khong_hop_le_thi_khong_chay(monkeypatch, caplog):
@@ -392,7 +518,8 @@ def test_loi_nguon_khong_doi_trang_thai_va_khoi_phuc(monkeypatch):
     assert len(tins) == 2 and "lấy lại được giá" in tins[1]["tieu_de"]
 
 
-def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch):
+@pytest.mark.parametrize("gia_fpt", [115_000, 90_000])
+def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch, gia_fpt):
     monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
     danh_muc.ghi_giao_dich("FPT", "mua", 345, 100_000, "2026-01-02")
     danh_muc.ghi_giao_dich("HPG", "mua", 789, 25_000, "2026-01-02")
@@ -405,7 +532,7 @@ def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch):
         return _FakeResp()
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": 115_000.0, "HPG": 29_000.0}))
+    monkeypatch.setattr(theo_doi, "get_provider", lambda: _PriceProv({"FPT": gia_fpt, "HPG": 29_000.0}))
 
     r = theo_doi.chay(datetime(2026, 12, 22, 10, 0))
     assert r["da_bao_vong_doi"] == 2
@@ -423,6 +550,11 @@ def test_gop_tin_tom_tat_va_an_so_luong_von_tren_discord(monkeypatch):
     assert "FPT" in msg and "HPG" in msg
     assert "345" not in msg and "789" not in msg
     assert "34,500,000" not in msg and "19,725,000" not in msg
+    if gia_fpt == 90_000:
+        assert "BQ 100,000 (-10.36%)" in msg
+        assert "nếu mua thêm ở giá 90,000" in msg.lower()
+        assert "Hoà vốn: 98,145" in msg and "Chốt +10%: 107,959" in msg
+        assert "43,500,000" not in msg and "100 cp" not in msg.lower()
     assert "200,000,000" not in msg
     assert notify.DISCLAIMER in msg
 

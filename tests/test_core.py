@@ -1,5 +1,7 @@
 import json
 from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,12 +38,52 @@ def test_gia_va_lich_su():
         thi_truong.gia_hien_tai("../x")
 
 
+def test_mau_zdesk_dung_ssi_cho_ca_hai_server():
+    mau = Path(__file__).resolve().parent.parent / "zdesk.servers.example.json"
+    servers = json.loads(mau.read_text(encoding="utf-8"))["servers"]
+    for ten in ("z-stock-thi-truong", "z-stock-danh-muc"):
+        assert servers[ten]["env"]["ZSTOCK_PROVIDER"] == "ssi"
+
+
+def test_gia_danh_muc_uu_tien_gia_hien_tai(monkeypatch):
+    prov = SimpleNamespace(lich_su=lambda ma, tu, den: [{"dong": 85_000}, {"dong": 90_000}])
+    monkeypatch.setattr(danh_muc, "get_provider", lambda: prov)
+    assert danh_muc._gia("FPT") == 90_000
+    prov.gia_hien_tai = lambda ma: {"gia": 92_000}
+    assert danh_muc._gia("FPT") == 92_000
+
+
+@pytest.mark.parametrize("phan_hoi", [None, {}, {"gia": None}, {"gia": 0}, {"gia": -1}])
+def test_gia_danh_muc_tu_choi_gia_hien_tai_loi(monkeypatch, phan_hoi):
+    prov = SimpleNamespace(
+        gia_hien_tai=lambda ma: phan_hoi,
+        lich_su=lambda ma, tu, den: [{"dong": 90_000}],
+    )
+    monkeypatch.setattr(danh_muc, "get_provider", lambda: prov)
+    with pytest.raises(ValueError, match="Không có giá cho FPT"):
+        danh_muc._gia("FPT")
+
+
 def test_loc_vn100():
     r = thi_truong.loc_vn100({"pe_max": 12})
     assert all(x["pe"] <= 12 for x in r["ket_qua"])
     assert thi_truong.loc_vn100({"pe_max": 12, "rsi_max": 100})["so_ma"] == r["so_ma"]
     with pytest.raises(ValueError):
         thi_truong.loc_vn100({"bay": 1})
+
+
+@pytest.mark.parametrize("truong", ["pe", "pb"])
+def test_loc_vn100_chi_nhan_dinh_gia_duong_van_nhan_rsi_bang_0(monkeypatch, truong):
+    gia_tri = {"AAA": -1, "BBB": 0, "CCC": 2, "DDD": 3, "EEE": None}
+    prov = SimpleNamespace(
+        nguon="giả", danh_sach=lambda: list(gia_tri),
+        chi_so_tai_chinh=lambda ma: {truong: gia_tri[ma]},
+        lich_su=lambda ma, tu, den: [],
+    )
+    monkeypatch.setattr(thi_truong, "get_provider", lambda: prov)
+    monkeypatch.setattr(indicators, "tat_ca", lambda bars: {"rsi14": 0})
+    r = thi_truong.loc_vn100({f"{truong}_max": 2, "rsi_max": 0})
+    assert r["ket_qua"] == [{"ma": "CCC", truong: 2, "rsi14": 0}]
 
 
 def test_gia_von_binh_quan_va_lai_lo_da_chot():

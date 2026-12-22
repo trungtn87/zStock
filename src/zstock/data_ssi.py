@@ -26,6 +26,8 @@ DEFAULT_TIMEOUT = 10.0
 MAX_RETRIES = 2  # tổng tối đa 1 + 2 = 3 lần gọi
 
 TTL_LICH_SU = 86_400       # 1 ngày
+TTL_LICH_SU_TRONG_PHIEN = 5 * 60  # 5 phút
+GIO_DONG_PHIEN_VN = dt_time(15, 5, tzinfo=timezone(timedelta(hours=7)))
 TTL_TAI_CHINH = 7 * 86_400  # 1 tuần
 TTL_GIA_HIEN_TAI = 60      # tối đa 1 phút
 VIETCAP_MIN_INTERVAL = 10.0  # tối thiểu 10 giây giữa 2 lần gọi Vietcap
@@ -289,7 +291,8 @@ def phan_tich_tai_chinh_vietcap(payload: dict[str, Any]) -> dict:
         except (TypeError, ValueError):
             q = 0
         ttm = 1 if r.get("ratioType") == "RATIO_TTM" else 0
-        return (y, q, ttm)
+        # Dòng năm có quarter=5, nên phải ưu tiên TTM trước khi so năm và quý.
+        return (ttm, y, q)
 
     latest = max((r for r in rows if isinstance(r, dict)), key=_khoa_sap_xep)
     roe_raw = _so(latest.get("roe"))
@@ -350,14 +353,19 @@ class SsiProvider:
         safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in key)
         return self._cache_dir / f"{safe}.json"
 
-    def _doc_cache(self, key: str, ttl: float) -> Any | None:
+    def _doc_cache(self, key: str, ttl: float, *, dong_phien: float | None = None) -> Any | None:
         p = self._cache_file(key)
         if not p.exists():
             return None
         try:
             entry = json.loads(p.read_text(encoding="utf-8"))
             ts = float(entry["ts"])
-            if self._clock() - ts <= ttl:
+            now = self._clock()
+            if dong_phien is not None and ts < dong_phien:
+                if now >= dong_phien:
+                    return None
+                ttl = TTL_LICH_SU_TRONG_PHIEN
+            if now - ts <= ttl:
                 return entry["data"]
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -459,7 +467,8 @@ class SsiProvider:
     def lich_su_kem_nguon(self, ma: str, tu: date, den: date) -> tuple[list[dict], str]:
         ma_chuan = ma.strip().upper()
         key = f"ssi_hist_{ma_chuan}_{tu.isoformat()}_{den.isoformat()}"
-        cached = self._doc_cache(key, TTL_LICH_SU)
+        dong_phien = datetime.combine(den, GIO_DONG_PHIEN_VN).timestamp()
+        cached = self._doc_cache(key, TTL_LICH_SU, dong_phien=dong_phien)
         if cached is not None:
             return [dict(b) for b in cached], NGUON_SSI
         tu_ts = int(datetime.combine(tu, dt_time.min, tzinfo=timezone.utc).timestamp())
