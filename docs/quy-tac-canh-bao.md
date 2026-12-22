@@ -224,6 +224,15 @@ Mọi thông báo đều có hậu tố cố định: `"Tín hiệu theo quy t�
 
 ---
 
+### Chia cổ phiếu
+
+Khi bật quy tắc vòng đời và dùng `ssi`, mỗi lượt canh giá tra tối đa 3 mã đang giữ, ưu tiên mã chưa tra rồi đến mã lâu chưa tra nhất. Tra lại sau 6 giờ hoặc khi nhập giao dịch sớm hơn khoảng đã tra. Khoảng tra từ giao dịch đầu tiên đến 100 ngày sau hôm nay. Nút **Kiểm tra ngay** trên web tra toàn bộ mã đang giữ.
+
+- Vietcap IQ dùng sự kiện `ISS` có ngày GDKHQ và tiêu đề cổ tức bằng cổ phiếu hoặc cổ phiếu thưởng. VNDirect dùng `STOCKDIV` và `KINDDIV`. Cùng loại và ngày, chênh tối đa 0,05 điểm phần trăm thì lấy tỷ lệ Vietcap. Chênh nhiều hơn hoặc lệch ngày trong 10 ngày thì phải chọn nguồn. Web ghi rõ nếu chỉ có một nguồn hoặc tra lỗi.
+- Chỉ tính khi đã xác nhận trên web. Cộng tỷ lệ cùng mã cùng ngày, nhân số giữ trước ngày GDKHQ rồi lấy phần nguyên. Ví dụ 100 cp giá vốn 100.000 đ nhận thêm 10% thành 110 cp, giá vốn khoảng 90.909 đ/cp. Tổng vốn và lãi đã chốt tại thời điểm chia giữ nguyên. Các phần nhận số dư theo thứ tự phần lẻ lớn nhất. Lệnh mua ngày GDKHQ không được hưởng.
+- Mã chưa tra lần nào hoặc có đợt chờ trong vòng nắm giữ hiện tại được tạm hoãn tín hiệu vòng đời. Đợt tương lai không chặn tín hiệu. Nếu cả hai nguồn lỗi và 3 ngày gần nhất chưa tra thành công, tín hiệu kèm lưu ý “chưa kiểm tra được chia cổ phiếu”.
+- Ngưỡng cảnh báo giá thủ công giữ nguyên. Không tính cổ tức tiền mặt, quyền mua, ESOP, phát hành riêng lẻ hoặc chia tách mệnh giá.
+
 ## 7. Bảng tổng hợp so sánh các lựa chọn chính
 
 | Nhóm | Lựa chọn | Số tín hiệu / Số mã | Điểm mạnh | Điểm yếu |

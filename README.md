@@ -113,6 +113,14 @@ Mọi cảnh báo gửi qua `notify.gui()` (cả chạm ngưỡng giá lẫn `--
 
 > **Cảnh báo bảo mật:** **Ai có URL webhook này đều gửi được tin vào kênh Discord của bạn.** Không chia sẻ, không dán vào issue/log/chat công khai, không commit `discord.json` hay `discord_outbox.jsonl`.
 
+## Cổ tức bằng cổ phiếu và cổ phiếu thưởng
+
+Với `ZSTOCK_PROVIDER=ssi`, mở **Chia cổ phiếu** (`/chia-co-phieu`) rồi bấm **Kiểm tra ngay** để tra các mã đang giữ trên Vietcap IQ và VNDirect. Khi bật quy tắc vòng đời, bộ canh giá cũng tự tra và nhắc một lần cho mỗi đợt cần xác nhận. Mở trang chỉ đọc dữ liệu đợt chia đã lưu.
+
+- Kiểm tra ngày giao dịch không hưởng quyền (GDKHQ), tỷ lệ, số lượng và giá vốn trước → sau. Nếu hai nguồn **LỆCH**, chọn nguồn muốn dùng rồi bấm **Áp dụng**. Nếu đã nhập số sau chia, chọn **Số tôi nhập đã gồm đợt này**.
+- **Hoàn tác** được cả hai lựa chọn, trừ khi làm một giao dịch bán vượt số đang giữ. Z Stock sao lưu trước khi áp dụng hoặc hoàn tác và giữ nguyên các dòng `giao_dich`. MCP chỉ trả thêm `chia_cho_xac_nhan` trong `xem_danh_muc` và `lai_lo`.
+- Không xử lý cổ tức tiền mặt, quyền mua, ESOP, phát hành riêng lẻ hay chia tách mệnh giá. **Cảnh báo giá thủ công không tự đổi ngưỡng**. Xem [cách tính và lịch tra](docs/quy-tac-canh-bao.md#chia-cổ-phiếu).
+
 ## Web local (`zstock-web`)
 Giao diện web chạy cục bộ trên PC (HTML/CSS thuần, tiếng Việt, chạy offline, không tải CDN).
 - **An toàn:** chỉ lắng nghe `127.0.0.1` (mặc định cổng `8765`, đổi bằng `--port` hoặc `ZSTOCK_WEB_PORT`), kiểm tra header `Host` chống DNS rebinding, mọi form ghi đều yêu cầu mã chống CSRF + kiểm `Origin`/`Referer`, không hiển thị URL webhook Discord hay khoá bí mật, không có chức năng đặt lệnh/nối môi giới/chuyển tiền.

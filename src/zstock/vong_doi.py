@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from . import db
 from .config import chien_luoc_config_path
 from .quy_tac import DuLieuMa, TinHieu
 
@@ -169,7 +170,7 @@ def _buoc_tu_so_phan(so_phan: int) -> str:
     return f"mua_them_{so_phan - 1}_lan"
 
 
-def suy_ra_vong_doi(rows) -> dict[str, dict]:
+def suy_ra_vong_doi(rows, chia=()) -> dict[str, dict]:
     """Suy ra các phần (lot) và trạng thái vòng đời từ chuỗi giao dịch.
 
     - Duyệt giao dịch theo thứ tự `(ngay, id)` khớp `db.replay()`.
@@ -195,7 +196,7 @@ def suy_ra_vong_doi(rows) -> dict[str, dict]:
         }
     )
 
-    for r in sorted(rows, key=lambda x: (x["ngay"], x["id"])):
+    for r in db.theo_thu_tu(rows, chia, state):
         ma = r["ma"]
         p = state[ma]
         sl = int(r["so_luong"])
@@ -448,7 +449,7 @@ def dong_bo_vong_doi(
     """Suy ra vòng đời từ bảng `giao_dich` và đồng bộ sang bảng `vong_doi`."""
     now = now or datetime.now()
     rows = conn.execute("SELECT * FROM giao_dich").fetchall()
-    tat_ca = suy_ra_vong_doi(rows)
+    tat_ca = suy_ra_vong_doi(rows, db.da_ap_dung(conn))
     for ma, info in tat_ca.items():
         if chi_cap_nhat_ma is not None and ma not in chi_cap_nhat_ma:
             continue

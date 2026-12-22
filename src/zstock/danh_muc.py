@@ -10,7 +10,7 @@ from datetime import date
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from . import db, vong_doi
+from . import chia_co_phieu, db, vong_doi
 from .config import chien_luoc_config_path
 from .data import chuan_hoa_ma, get_provider
 
@@ -38,7 +38,7 @@ def _gia(ma: str) -> float:
 
 def _vi_tri(conn):
     rows = conn.execute("SELECT * FROM giao_dich").fetchall()
-    return db.replay(rows)
+    return db.replay(rows, db.da_ap_dung(conn))
 
 
 def xem_danh_muc() -> dict:
@@ -51,7 +51,9 @@ def xem_danh_muc() -> dict:
             gia = _gia(ma)
             ds.append({"ma": ma, "so_luong": p["so_luong"], "gia_von_tb": round(p["von"] / p["so_luong"]),
                        "gia_hien_tai": gia, "gia_tri": round(gia * p["so_luong"])})
-    return {"vi_the": ds, "tong_gia_tri": sum(x["gia_tri"] for x in ds), "nguon_gia": get_provider().nguon}
+        cho = chia_co_phieu.tom_tat_cho(conn)
+    return {"vi_the": ds, "tong_gia_tri": sum(x["gia_tri"] for x in ds), "nguon_gia": get_provider().nguon,
+            "chia_cho_xac_nhan": cho}
 
 
 def lai_lo() -> dict:
@@ -65,7 +67,9 @@ def lai_lo() -> dict:
             ds.append({"ma": ma, "chua_chot": round(lo_chua), "da_chot": round(p["da_chot"])})
             chua += lo_chua
             da += p["da_chot"]
+        cho = chia_co_phieu.tom_tat_cho(conn)
     return {"chi_tiet": ds, "tong_chua_chot": round(chua), "tong_da_chot": round(da),
+            "chia_cho_xac_nhan": cho,
             "luu_y": "Chưa tính phí và thuế.", "nguon_gia": get_provider().nguon}
 
 
@@ -87,8 +91,15 @@ def ghi_giao_dich(ma: str, mua_ban: str, so_luong: int, gia: float, ngay: str | 
         raise ValueError("gia phải lớn hơn 0")
     ngay = date.fromisoformat(ngay).isoformat() if ngay else date.today().isoformat()
     with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         rows = list(conn.execute("SELECT * FROM giao_dich").fetchall())
-        db.replay(rows + [{"id": 10**12, "ma": ma, "mua_ban": mua_ban, "so_luong": so_luong, "gia": gia, "ngay": ngay}])
+        moi = dict(id=10**12, ma=ma, mua_ban=mua_ban, so_luong=so_luong, gia=gia, ngay=ngay)
+        try:
+            db.replay(rows + [moi], db.da_ap_dung(conn))
+        except ValueError as e:
+            if mua_ban == "ban" and any(d["ma"] == ma for d in chia_co_phieu.cho_xac_nhan(conn)):
+                raise ValueError(f"{e}. Vào trang Chia cổ phiếu để xác nhận đợt đang chờ.") from e
+            raise
         cur = conn.execute("INSERT INTO giao_dich (ma,mua_ban,so_luong,gia,ngay) VALUES (?,?,?,?,?)",
                            (ma, mua_ban, so_luong, gia, ngay))
         cfg_vd = vong_doi.doc_cau_hinh_chien_luoc() if chien_luoc_config_path().exists() else None

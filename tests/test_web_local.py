@@ -32,6 +32,7 @@ OWNER_PARAMS = {
 }
 
 ALL_WRITE_ROUTES = (
+    "/chia-co-phieu",
     "/giao-dich",
     "/giao-dich/sua",
     "/giao-dich/xoa",
@@ -44,6 +45,7 @@ ALL_WRITE_ROUTES = (
 )
 
 ALL_GET_ROUTES = (
+    "/chia-co-phieu",
     "/",
     "/vong-doi",
     "/giao-dich",
@@ -209,6 +211,57 @@ def test_khong_co_cdn_va_url_ngoai_tren_moi_trang(web_srv):
         st, _, body = _req(web_srv, "GET", route)
         assert st == 200, f"Trang {route} lỗi HTTP {st}"
         assert not re.search(r"https?://", body), f"Trang {route} chứa URL ngoài (vi phạm offline)"
+
+
+def test_web_chia_co_phieu(web_srv, monkeypatch):
+    path = "/chia-co-phieu"
+    goi = []
+
+    class Nguon:
+        nguon = "mẫu"
+
+        def su_kien_chia(self, ma, tu, den):
+            goi.append(ma)
+            vc = {"ngay": "2026-05-25", "ty_le": "0.1"}
+            vn = {"ngay": "2026-05-26", "ty_le": "0.15"}
+            return {"su_kien": [dict(ma=ma, loai="thuong", **vc, vietcap=vc, vndirect=vn,
+                                     doi_chieu="lech")], "loi": ""}
+
+        def gia_hien_tai(self, ma):
+            return {"gia": 90_909}
+
+    def post(thao_tac, **kw):
+        return _req(web_srv, "POST", path, body={"csrf_token": web_srv.csrf_token,
+                    "thao_tac": thao_tac, "id": "1", **kw})[0]
+
+    monkeypatch.setattr(web, "get_provider", Nguon)
+    danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-01")
+    assert "Kiểm tra ngay" in _req(web_srv, "GET", path)[2]
+    assert not goi
+    assert post("kiem_tra") == 303
+    for trang in ("/", "/vong-doi"):
+        assert "đợt chia chờ xác nhận" in _req(web_srv, "GET", trang)[2]
+    html = _req(web_srv, "GET", path)[2]
+    for chu in ("LỆCH", "Vietcap", "VNDirect", "10%", "15%", "100 → 110", "100,000 → 90,909",
+                "100 → 115", "Số tôi nhập đã gồm đợt này", "Áp dụng"):
+        assert chu in html
+    assert goi == ["FPT"]
+    assert post("ap_dung") == post("ap_dung", nguon="khac") == 400
+    assert post("ap_dung", nguon="vietcap") == 303
+    assert "Hoàn tác" in _req(web_srv, "GET", path)[2]
+    assert "đợt chia chờ xác nhận" not in _req(web_srv, "GET", "/")[2]
+    assert "90,909" in _req(web_srv, "GET", "/vong-doi")[2]
+    danh_muc.ghi_giao_dich("FPT", "ban", 100, 90_000, "2026-05-25")
+    assert post("hoan_tac") == 303
+    for trang in ("/", "/vong-doi"):
+        assert "đợt chia chờ xác nhận" not in _req(web_srv, "GET", trang)[2]
+    html = _req(web_srv, "GET", path)[2]
+    assert 'name="nguon" value="vietcap"' in html and 'name="nguon" value="vndirect"' not in html
+    assert post("ap_dung", nguon="vndirect") == 400
+    assert post("bo_qua") == post("hoan_tac") == 303
+    assert post("ap_dung", nguon="vietcap") == 303
+    assert danh_muc.xem_danh_muc()["vi_the"][0]["so_luong"] == 10
+    assert len(goi) == 1
 
 
 def test_danh_muc_va_giao_dich_va_tu_choi_ban_qua(web_srv, monkeypatch):

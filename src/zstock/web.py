@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
-from . import config, danh_muc, db, notify, quy_tac, theo_doi, vong_doi, web_ui
+from . import chia_co_phieu, config, danh_muc, db, notify, quy_tac, theo_doi, vong_doi, web_ui
 from .data import get_provider
 
 DEFAULT_HOST = "127.0.0.1"
@@ -205,7 +205,8 @@ def _ly_do_chien_luoc_chua_hop_le() -> str:
 def _tai_du_lieu_danh_muc(prov) -> dict[str, Any]:
     with db.connect() as conn:
         rows = conn.execute("SELECT * FROM giao_dich").fetchall()
-    pos = db.replay(rows)
+        pos = db.replay(rows, db.da_ap_dung(conn))
+        cho = chia_co_phieu.cho_xac_nhan(conn)
 
     vi_the: list[dict[str, Any]] = []
     loi_gia: dict[str, str] = {}
@@ -259,6 +260,7 @@ def _tai_du_lieu_danh_muc(prov) -> dict[str, Any]:
     )
     return {
         "vi_the": vi_the,
+        "chia_cho": cho,
         "tong_gia_tri": tong_gia_tri,
         "tong_von": tong_von,
         "tong_chua_chot": tong_chua_chot,
@@ -281,8 +283,10 @@ def _tai_du_lieu_vong_doi(prov) -> dict[str, Any]:
             for r in conn.execute("SELECT * FROM vong_doi").fetchall()
         }
 
-    rep = db.replay(rows_gd)
-    suy_ra = vong_doi.suy_ra_vong_doi(rows_gd)
+        chia = db.da_ap_dung(conn)
+        rep = db.replay(rows_gd, chia)
+        suy_ra = vong_doi.suy_ra_vong_doi(rows_gd, chia)
+        cho = chia_co_phieu.cho_xac_nhan(conn, tat_ca=suy_ra)
 
     dang_giu: list[dict[str, Any]] = []
     da_dong: list[dict[str, Any]] = []
@@ -346,6 +350,7 @@ def _tai_du_lieu_vong_doi(prov) -> dict[str, Any]:
 
     return {
         "dang_giu": dang_giu,
+        "chia_cho": cho,
         "da_dong": da_dong,
         "cfg": cfg,
         "quy_tac_bat": quy_tac_bat,
@@ -741,6 +746,17 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/chia-co-phieu":
+            with db.connect() as conn:
+                data = chia_co_phieu.du_lieu_web(conn)
+            data["co_tra"] = callable(getattr(prov, "su_kien_chia", None))
+            self._render(
+                title="Chia cổ phiếu", active_nav="chia_co_phieu",
+                body_html=web_ui.render_chia_co_phieu(data, self.server.csrf_token),
+                prov=prov, msg_ok=msg_ok, msg_warn=msg_warn,
+            )
+            return
+
         if path == "/giao-dich":
             data = _tai_du_lieu_giao_dich()
             self._render(
@@ -891,6 +907,31 @@ class _Handler(BaseHTTPRequestHandler):
 
         path = urlparse(self.path).path
         prov = get_provider()
+
+        if path == "/chia-co-phieu":
+            thao_tac = form.get("thao_tac")
+            if thao_tac == "kiem_tra":
+                if not callable(getattr(prov, "su_kien_chia", None)):
+                    self._send_error_html(400, "Nguồn hiện tại không hỗ trợ tra chia cổ phiếu.")
+                    return
+                ds = chia_co_phieu.kiem_tra(prov)
+                with db.connect() as conn:
+                    lich = chia_co_phieu.nhat_ky(conn)
+                loi = [ma for ma in ds if lich[ma]["loi"]]
+                if loi:
+                    self._redirect(path, msg_warn=f"Lỗi tra cứu ở một hoặc cả hai nguồn cho {', '.join(loi)}.")
+                else:
+                    self._redirect(path, msg_ok=f"Đã kiểm tra {len(ds)} mã đang giữ.")
+                return
+            try:
+                id_dot = _parse_int_field(form, "id", "Mã đợt chia")
+                doi = chia_co_phieu.quyet_dinh(id_dot, thao_tac, form.get("nguon", ""),
+                                               phien_ban=form.get("phien_ban"))
+            except ValueError as e:
+                self._send_error_html(400, str(e))
+                return
+            self._redirect(path, msg_ok="Đã cập nhật đợt chia." if doi else "Đợt chia đã được xử lý.")
+            return
 
         if path == "/giao-dich":
             try:
