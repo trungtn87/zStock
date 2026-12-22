@@ -39,3 +39,7 @@ def chien_luoc_config_path() -> Path:
 
 def rate_limit_path() -> Path:
     return data_dir() / "notify_rate_limit.json"
+
+
+def notify_log_path() -> Path:
+    return data_dir() / "notify_log.jsonl"

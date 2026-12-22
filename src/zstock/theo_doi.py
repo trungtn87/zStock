@@ -37,17 +37,36 @@ def state_path() -> Path:
 
 
 def _doc_trang_thai() -> dict:
+    mac_dinh = {
+        "loi_lien_tiep": 0,
+        "da_bao_mat_nguon": False,
+        "lan_lay_gia_gan_nhat": None,
+        "nguon_gan_nhat": None,
+        "dung_du_phong": False,
+        "lan_chay_gan_nhat": None,
+    }
     p = state_path()
     if not p.exists():
-        return {"loi_lien_tiep": 0, "da_bao_mat_nguon": False}
+        return mac_dinh
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(d, dict):
+            return mac_dinh
         return {
             "loi_lien_tiep": int(d.get("loi_lien_tiep", 0)),
             "da_bao_mat_nguon": bool(d.get("da_bao_mat_nguon", False)),
+            "lan_lay_gia_gan_nhat": d.get("lan_lay_gia_gan_nhat") or None,
+            "nguon_gan_nhat": d.get("nguon_gan_nhat") or None,
+            "dung_du_phong": bool(d.get("dung_du_phong", False)),
+            "lan_chay_gan_nhat": d.get("lan_chay_gan_nhat") or None,
         }
     except (OSError, ValueError, TypeError):
-        return {"loi_lien_tiep": 0, "da_bao_mat_nguon": False}
+        return mac_dinh
+
+
+def doc_trang_thai() -> dict:
+    """Đọc trạng thái nguồn dữ liệu bền trên đĩa (`theo_doi_state.json`)."""
+    return _doc_trang_thai()
 
 
 def _ghi_trang_thai(state: dict) -> None:
@@ -79,12 +98,13 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
     co_loi = 0
     co_thanh_cong = 0
     dung_du_phong = 0
+    nguon_cuoi: str | None = None
     loi_mau = ""
     gia_cache: dict[str, tuple[float | None, str]] = {}
     loi_cache: dict[str, str] = {}
 
     def _lay_gia_mot_lan(ma: str) -> tuple[float | None, str]:
-        nonlocal co_loi, co_thanh_cong, dung_du_phong, loi_mau
+        nonlocal co_loi, co_thanh_cong, dung_du_phong, nguon_cuoi, loi_mau
         if ma in loi_cache:
             raise RuntimeError(loi_cache[ma])
         if ma in gia_cache:
@@ -101,6 +121,7 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
         gia_cache[ma] = (gia, nguon)
         if gia is not None and gia > 0:
             co_thanh_cong += 1
+            nguon_cuoi = nguon
             if "du phong" in nguon:
                 dung_du_phong += 1
         return gia, nguon
@@ -194,8 +215,10 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
         da_bao += 1
 
     state = _doc_trang_thai()
+    ts_iso = now.isoformat(timespec="seconds")
     if co_loi > 0 and co_thanh_cong == 0:
         state["loi_lien_tiep"] += 1
+        state["lan_chay_gan_nhat"] = ts_iso
         if state["loi_lien_tiep"] >= NGUONG_LOI_LIEN_TIEP and not state["da_bao_mat_nguon"]:
             notify.gui(
                 "Z Stock mất nguồn giá",
@@ -214,10 +237,14 @@ def chay(now: datetime | None = None, bo_qua_gio: bool = False) -> dict:
                 gap=False,
                 now=now,
             )
-        if state["loi_lien_tiep"] != 0 or state["da_bao_mat_nguon"]:
-            state["loi_lien_tiep"] = 0
-            state["da_bao_mat_nguon"] = False
-            _ghi_trang_thai(state)
+        state["loi_lien_tiep"] = 0
+        state["da_bao_mat_nguon"] = False
+        state["lan_lay_gia_gan_nhat"] = ts_iso
+        state["lan_chay_gan_nhat"] = ts_iso
+        if nguon_cuoi:
+            state["nguon_gan_nhat"] = nguon_cuoi
+        state["dung_du_phong"] = dung_du_phong > 0
+        _ghi_trang_thai(state)
 
     prov = get_provider()
     canh_bao_nguon = _canh_bao_neu_fake(prov)
@@ -341,7 +368,8 @@ def chay_quy_tac(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Kiểm tra cảnh báo giá & khung quy tắc của Z Stock")
+    notify.bat_in_an_toan()
+    ap = notify._SafeArgumentParser(description="Kiểm tra cảnh báo giá & khung quy tắc của Z Stock")
     ap.add_argument("--bo-qua-gio", action="store_true", help="chạy cả ngoài giờ giao dịch (để thử)")
     ap.add_argument("--quy-tac", action="store_true", help="chạy khung quy tắc kỹ thuật trên 2 danh sách (không quét VN100)")
     args = ap.parse_args()

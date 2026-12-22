@@ -1,0 +1,521 @@
+"""Kiểm thử web local Z Stock (bao mật, route, vòng đời, chiến lược, thông báo, cp1252)."""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import urllib.parse
+from datetime import datetime, timedelta
+
+import pytest
+
+from zstock import config, danh_muc, db, notify, quy_tac, theo_doi, vong_doi, web
+
+FAKE_WEBHOOK = "https://discord.example.invalid/api/webhooks/111111111111111111/SUPER_SECRET_TOKEN_XYZ987654"
+
+OWNER_PARAMS = {
+    "chua_xac_nhan": False,
+    "kieu_gia_von_sau_ban": "binh_quan",
+    "muc_chot_loi_pct": 10.0,
+    "muc_mua_them_pct": 10.0,
+    "dung_sai_hoa_von_pct": 0.0,
+    "so_lan_mua_them_toi_da": 3,
+    "so_luong_moi_phan": 100,
+    "phi_mua": 0.0015,
+    "phi_ban": 0.0015,
+    "thue_ban": 0.0010,
+}
+
+ALL_WRITE_ROUTES = (
+    "/giao-dich",
+    "/canh-bao/them",
+    "/canh-bao/xoa",
+    "/theo-doi/them",
+    "/theo-doi/xoa",
+    "/chien-luoc/luu",
+    "/chien-luoc/bat-tat",
+)
+
+ALL_GET_ROUTES = (
+    "/",
+    "/vong-doi",
+    "/giao-dich",
+    "/theo-doi",
+    "/canh-bao",
+    "/chien-luoc",
+    "/thong-bao",
+    "/nguon-du-lieu",
+)
+
+
+def _fake_lich_chay() -> list[dict[str, str]]:
+    return [
+        {
+            "ten": "Z Stock theo doi gia",
+            "trang_thai": "Ready",
+            "lan_chay_cuoi": "2026-12-22 10:00:00",
+            "ket_qua": "Thành công (0)",
+            "lan_ke_tiep": "2026-12-22 10:05:00",
+        },
+        {
+            "ten": "Z Stock quy tac ky thuat",
+            "trang_thai": "không xác định",
+            "lan_chay_cuoi": "không xác định",
+            "ket_qua": "không xác định",
+            "lan_ke_tiep": "không xác định",
+        },
+    ]
+
+
+@pytest.fixture
+def web_srv():
+    srv = web.tao_server(port=0, doc_lich_chay_fn=_fake_lich_chay)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        yield srv
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=3)
+
+
+def _req(
+    srv: web.ZStockWebServer,
+    method: str,
+    path: str,
+    *,
+    body: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+    host: str | None = "AUTO",
+) -> tuple[int, dict[str, str], str]:
+    conn = http.client.HTTPConnection("127.0.0.1", srv.bound_port, timeout=5)
+    try:
+        hdrs: dict[str, str] = {}
+        if host == "AUTO":
+            hdrs["Host"] = f"127.0.0.1:{srv.bound_port}"
+        elif host is not None:
+            hdrs["Host"] = host
+        if headers:
+            hdrs.update(headers)
+        payload = None
+        if body is not None:
+            payload = urllib.parse.urlencode(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+        conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        for k, v in hdrs.items():
+            conn.putheader(k, v)
+        if payload is not None:
+            conn.putheader("Content-Length", str(len(payload)))
+        conn.endheaders()
+        if payload is not None:
+            conn.send(payload)
+        resp = conn.getresponse()
+        text = resp.read().decode("utf-8", errors="replace")
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, resp_headers, text
+    finally:
+        conn.close()
+
+
+def test_chi_bind_loopback_va_tu_choi_dia_chi_ngoai():
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        web.tao_server(port=0, host="0.0.0.0")
+    srv = web.tao_server(port=0, doc_lich_chay_fn=_fake_lich_chay)
+    try:
+        assert srv.server_address[0] == "127.0.0.1"
+    finally:
+        srv.server_close()
+
+
+def test_bao_loi_ro_khi_cong_ban(capsys):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    busy_port = sock.getsockname()[1]
+    try:
+        code = web.main(["--port", str(busy_port)])
+        out = capsys.readouterr().out
+        assert code == 1
+        assert str(busy_port) in out
+        assert "bận" in out.lower() or "không mở được" in out.lower()
+    finally:
+        sock.close()
+
+
+def test_chong_dns_rebinding_va_host_hop_le(web_srv):
+    p = web_srv.bound_port
+    for bad_host in ("evil.com", f"evil.com:{p}", f"192.168.1.5:{p}", None, ""):
+        status, _, _ = _req(web_srv, "GET", "/", host=bad_host)
+        assert status == 403, f"Host {bad_host!r} phải bị từ chối"
+
+    for ok_host in (f"127.0.0.1:{p}", f"localhost:{p}"):
+        status, hdrs, body = _req(web_srv, "GET", "/", host=ok_host)
+        assert status == 200
+        assert "Z Stock" in body
+        assert hdrs.get("x-frame-options") == "DENY"
+        assert hdrs.get("x-content-type-options") == "nosniff"
+        assert "default-src 'none'" in hdrs.get("content-security-policy", "")
+
+
+@pytest.mark.parametrize("route", ALL_WRITE_ROUTES)
+def test_chong_csrf_va_origin_tren_moi_endpoint_ghi(web_srv, route):
+    # 1. Thiếu token -> 403
+    st1, _, _ = _req(web_srv, "POST", route, body={"ma": "FPT", "bat": "1"})
+    assert st1 == 403
+
+    # 2. Sai token -> 403
+    st2, _, _ = _req(web_srv, "POST", route, body={"csrf_token": "sai-token", "ma": "FPT", "bat": "1"})
+    assert st2 == 403
+
+    # 3. Đúng token nhưng Origin lạ -> 403
+    st3, _, _ = _req(
+        web_srv,
+        "POST",
+        route,
+        body={"csrf_token": web_srv.csrf_token, "ma": "FPT", "bat": "1"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert st3 == 403
+
+    # 4. Đúng token nhưng Referer lạ -> 403
+    st4, _, _ = _req(
+        web_srv,
+        "POST",
+        route,
+        body={"csrf_token": web_srv.csrf_token, "ma": "FPT", "bat": "1"},
+        headers={"Referer": "http://evil.example/page"},
+    )
+    assert st4 == 403
+
+    # Không có gì được ghi vào DB / config
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM giao_dich").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM canh_bao").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM theo_doi").fetchone()[0] == 0
+    assert not config.quy_tac_config_path().exists()
+    assert not config.chien_luoc_config_path().exists()
+
+
+def test_khong_co_cdn_va_url_ngoai_tren_moi_trang(web_srv):
+    for route in ALL_GET_ROUTES:
+        st, _, body = _req(web_srv, "GET", route)
+        assert st == 200, f"Trang {route} lỗi HTTP {st}"
+        assert not re.search(r"https?://", body), f"Trang {route} chứa URL ngoài (vi phạm offline)"
+
+
+def test_danh_muc_va_giao_dich_va_tu_choi_ban_qua(web_srv, monkeypatch):
+    class FakeP:
+        nguon = "du-lieu-gia (khong phai gia that)"
+
+        def gia_hien_tai(self, ma):
+            return {"ma": ma, "gia": {"FPT": 110_000.0, "HPG": 25_000.0}[ma], "nguon": self.nguon}
+
+    monkeypatch.setattr(web, "get_provider", lambda: FakeP())
+
+    # Ghi mua FPT 100 @ 100,000
+    st, hdrs, _ = _req(
+        web_srv,
+        "POST",
+        "/giao-dich",
+        body={
+            "csrf_token": web_srv.csrf_token,
+            "mua_ban": "mua",
+            "ma": "fpt",
+            "so_luong": "100",
+            "gia": "100000",
+            "ngay": "2026-01-02",
+        },
+        headers={"Origin": f"http://127.0.0.1:{web_srv.bound_port}"},
+    )
+    assert st == 303
+    assert hdrs["location"].startswith("/giao-dich")
+
+    # Ghi mua HPG 200 @ 25,000
+    st, _, _ = _req(
+        web_srv,
+        "POST",
+        "/giao-dich",
+        body={
+            "csrf_token": web_srv.csrf_token,
+            "mua_ban": "mua",
+            "ma": "HPG",
+            "so_luong": "200",
+            "gia": "25000",
+            "ngay": "2026-01-03",
+        },
+    )
+    assert st == 303
+
+    # Bán quá số lượng -> 400 + không ghi DB
+    st_err, _, body_err = _req(
+        web_srv,
+        "POST",
+        "/giao-dich",
+        body={
+            "csrf_token": web_srv.csrf_token,
+            "mua_ban": "ban",
+            "ma": "FPT",
+            "so_luong": "101",
+            "gia": "105000",
+            "ngay": "2026-01-05",
+        },
+    )
+    assert st_err == 400
+    assert "chỉ đang giữ 100" in body_err
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM giao_dich").fetchone()[0] == 2
+        vd = conn.execute("SELECT * FROM vong_doi WHERE ma='FPT'").fetchone()
+        assert vd is not None and vd["so_phan"] == 1 and vd["gv_bq"] == pytest.approx(100_000.0)
+
+    # Kiểm tra trang Danh mục: FPT=11tr (68.75%), HPG=5tr (31.25%), lãi +1,000,000 (+10.00%)
+    st_dm, _, body_dm = _req(web_srv, "GET", "/")
+    assert st_dm == 200
+    assert "FPT" in body_dm and "HPG" in body_dm
+    assert "11,000,000" in body_dm
+    assert "1,000,000" in body_dm
+    assert "+10.00%" in body_dm
+    assert "68.75%" in body_dm
+    assert "31.25%" in body_dm
+    assert "DỮ LIỆU GIẢ" in body_dm
+
+
+def test_vong_doi_hien_thi_dung_tu_bang_vong_doi_va_replay(web_srv, monkeypatch):
+    config.chien_luoc_config_path().write_text(json.dumps(OWNER_PARAMS), encoding="utf-8")
+
+    # FPT: 2 phần (GV BQ = 94,500)
+    danh_muc.ghi_giao_dich("FPT", "mua", 100, 100_000, "2026-01-02")
+    danh_muc.ghi_giao_dich("FPT", "mua", 100, 89_000, "2026-01-05")
+    # VCB: 4 phần (hết mức mua thêm)
+    danh_muc.ghi_giao_dich("VCB", "mua", 100, 95_000, "2026-01-02")
+    danh_muc.ghi_giao_dich("VCB", "mua", 100, 85_000, "2026-01-05")
+    danh_muc.ghi_giao_dich("VCB", "mua", 100, 80_000, "2026-01-08")
+    danh_muc.ghi_giao_dich("VCB", "mua", 100, 76_000, "2026-01-12")
+
+    prices = {"FPT": 94_900.0, "VCB": 74_000.0}
+
+    class FakeP:
+        nguon = "ssi-test"
+
+        def gia_hien_tai(self, ma):
+            return {"ma": ma, "gia": prices[ma], "nguon": self.nguon}
+
+    monkeypatch.setattr(web, "get_provider", lambda: FakeP())
+
+    st, _, body = _req(web_srv, "GET", "/vong-doi")
+    assert st == 200
+    assert "FPT" in body and "Mua thêm lần 1 (2/4)" in body
+    assert "94,500" in body
+    assert "Phần 1" in body and "Phần 2" in body
+    assert "VCB" in body and "Hết mức mua thêm (4/4)" in body
+    assert "Phần 4" in body
+
+    cfg = vong_doi.doc_cau_hinh_chien_luoc()
+    fpt_pct = vong_doi.tinh_lai_lo_rong_pct(94_900.0, 94_500.0, cfg)
+    assert f"{fpt_pct:.2f}%" in body
+
+
+def test_theo_doi_va_canh_bao(web_srv, monkeypatch):
+    class FakeP:
+        nguon = "test-prov"
+
+        def gia_hien_tai(self, ma):
+            if ma == "SAI99":
+                raise RuntimeError("Không tìm thấy mã")
+            return {"ma": ma, "gia": 55_000.0, "nguon": self.nguon}
+
+    monkeypatch.setattr(web, "get_provider", lambda: FakeP())
+    monkeypatch.setattr(danh_muc, "get_provider", lambda: FakeP())
+
+    # Thêm mã hợp lệ
+    st1, _, _ = _req(
+        web_srv,
+        "POST",
+        "/theo-doi/them",
+        body={"csrf_token": web_srv.csrf_token, "ma": "mwg", "ghi_chu": "Bán lẻ"},
+    )
+    assert st1 == 303
+    assert "MWG" in _req(web_srv, "GET", "/theo-doi")[2]
+
+    # Thêm mã sai bị từ chối
+    st2, _, body2 = _req(
+        web_srv,
+        "POST",
+        "/theo-doi/them",
+        body={"csrf_token": web_srv.csrf_token, "ma": "SAI99"},
+    )
+    assert st2 == 400 and "SAI99" in body2
+
+    # Xoá mã
+    st3, _, _ = _req(
+        web_srv,
+        "POST",
+        "/theo-doi/xoa",
+        body={"csrf_token": web_srv.csrf_token, "ma": "MWG"},
+    )
+    assert st3 == 303
+    assert danh_muc.xem_theo_doi()["so_ma"] == 0
+
+    # Cảnh báo giá: thêm, xem, xoá
+    st4, _, _ = _req(
+        web_srv,
+        "POST",
+        "/canh-bao/them",
+        body={"csrf_token": web_srv.csrf_token, "ma": "hpg", "huong": "duoi", "gia": "24000"},
+    )
+    assert st4 == 303
+    cbs = danh_muc.xem_canh_bao()["canh_bao"]
+    assert len(cbs) == 1 and cbs[0]["ma"] == "HPG"
+    assert "24,000" in _req(web_srv, "GET", "/canh-bao")[2]
+
+    st5, _, _ = _req(
+        web_srv,
+        "POST",
+        "/canh-bao/xoa",
+        body={"csrf_token": web_srv.csrf_token, "id": str(cbs[0]["id"])},
+    )
+    assert st5 == 303
+    assert danh_muc.xem_canh_bao()["canh_bao"] == []
+
+
+def test_chien_luoc_mac_dinh_tat_luu_va_giu_quy_tac_khac(web_srv):
+    # Mặc định Đang TẮT và không tự tạo file
+    st, _, body = _req(web_srv, "GET", "/chien-luoc")
+    assert st == 200
+    assert "Đang TẮT" in body
+    assert not config.chien_luoc_config_path().exists()
+
+    # Sẵn một quy tắc khác trong quy_tac.json
+    config.quy_tac_config_path().write_text(
+        json.dumps({"quy_tac_bat": ["quy_tac_khac"]}),
+        encoding="utf-8",
+    )
+
+    # Bật khi chưa có chien_luoc.json -> cảnh báo rõ
+    st_on, hdrs_on, _ = _req(
+        web_srv,
+        "POST",
+        "/chien-luoc/bat-tat",
+        body={"csrf_token": web_srv.csrf_token, "bat": "1"},
+    )
+    assert st_on == 303
+    _, _, body_warn = _req(web_srv, "GET", hdrs_on["location"])
+    assert "Đang BẬT" in body_warn
+    assert "CẢNH BÁO" in body_warn
+    assert "quy_tac_khac" in quy_tac.doc_cau_hinh_quy_tac()
+
+    # Lưu cấu hình thiếu tham số -> 400
+    st_bad, _, _ = _req(
+        web_srv,
+        "POST",
+        "/chien-luoc/luu",
+        body={"csrf_token": web_srv.csrf_token, "muc_chot_loi_pct": "10"},
+    )
+    assert st_bad == 400
+
+    # Lưu cấu hình hợp lệ
+    st_ok, _, _ = _req(
+        web_srv,
+        "POST",
+        "/chien-luoc/luu",
+        body={
+            "csrf_token": web_srv.csrf_token,
+            "muc_chot_loi_pct": "10",
+            "muc_mua_them_pct": "10",
+            "dung_sai_hoa_von_pct": "0",
+            "so_lan_mua_them_toi_da": "3",
+            "so_luong_moi_phan": "100",
+            "kieu_gia_von_sau_ban": "binh_quan",
+            "phi_mua": "0.0015",
+            "phi_ban": "0.0015",
+            "thue_ban": "0.001",
+            "da_xac_nhan": "1",
+        },
+    )
+    assert st_ok == 303
+    cfg = vong_doi.doc_cau_hinh_chien_luoc()
+    assert cfg is not None and cfg.so_luong_moi_phan == 100
+
+    # Tắt quy tắc vòng đời nhưng giữ nguyên quy_tac_khac
+    st_off, _, _ = _req(
+        web_srv,
+        "POST",
+        "/chien-luoc/bat-tat",
+        body={"csrf_token": web_srv.csrf_token, "bat": "0"},
+    )
+    assert st_off == 303
+    assert quy_tac.doc_cau_hinh_quy_tac() == ["quy_tac_khac"]
+
+
+def test_thong_bao_nhat_ky_khong_lo_bi_mat_va_nguon_du_lieu(web_srv, monkeypatch):
+    monkeypatch.setenv("ZSTOCK_DISCORD_WEBHOOK", FAKE_WEBHOOK)
+    monkeypatch.setattr(notify, "_goi", lambda tin: True)
+    monkeypatch.setattr(notify, "_gui_discord_mot", lambda tin, url: True)
+
+    t0 = datetime.now() - timedelta(minutes=5)
+    notify.gui(
+        "FPT chạm 105,000",
+        "Nội dung bí mật 345 cổ phiếu",
+        gap=False,
+        now=t0,
+    )
+
+    # notify_log.jsonl KHÔNG lưu nội dung hay URL webhook
+    raw_log = config.notify_log_path().read_text(encoding="utf-8")
+    assert "FPT chạm 105,000" in raw_log
+    assert "Nội dung bí mật" not in raw_log
+    assert "345 cổ phiếu" not in raw_log
+    assert "SUPER_SECRET_TOKEN" not in raw_log
+    assert FAKE_WEBHOOK not in raw_log
+
+    st_tb, _, body_tb = _req(web_srv, "GET", "/thong-bao")
+    assert st_tb == 200
+    assert "FPT chạm 105,000" in body_tb
+    assert "1 / 6" in body_tb
+    assert "Discord: Đã cấu hình" in body_tb
+    assert "SUPER_SECRET_TOKEN" not in body_tb
+    assert FAKE_WEBHOOK not in body_tb
+    assert "Z Stock theo doi gia" in body_tb
+    assert "Thành công (0)" in body_tb
+    assert "không xác định" in body_tb
+
+    # Kiểm tra trang Nguồn dữ liệu đọc đúng theo_doi_state.json
+    theo_doi.state_path().write_text(
+        json.dumps(
+            {
+                "loi_lien_tiep": 2,
+                "da_bao_mat_nguon": False,
+                "lan_lay_gia_gan_nhat": "2026-12-22 10:15:00",
+                "lan_chay_gan_nhat": "2026-12-22 10:25:00",
+                "nguon_gan_nhat": "vndirect (du phong)",
+                "dung_du_phong": True,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    st_nd, _, body_nd = _req(web_srv, "GET", "/nguon-du-lieu")
+    assert st_nd == 200
+    assert "vndirect (du phong)" in body_nd
+    assert "Đang dùng dự phòng" in body_nd
+    assert "2026-12-22 10:15:00" in body_nd
+    assert "2 / 3 lượt" in body_nd
+    assert "Chưa báo mất nguồn" in body_nd
+    assert "SUPER_SECRET_TOKEN" not in body_nd
+
+
+def test_theo_doi_help_khong_loi_cp1252():
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "cp1252"
+    proc = subprocess.run(
+        [sys.executable, "-m", "zstock.theo_doi", "--help"],
+        capture_output=True,
+        env=env,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")

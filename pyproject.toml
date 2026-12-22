@@ -13,6 +13,7 @@ dev = ["pytest"]
 z-stock-thi-truong = "zstock.thi_truong:main"
 z-stock-danh-muc = "zstock.danh_muc:main"
 z-stock-theo-doi = "zstock.theo_doi:main"
+zstock-web = "zstock.web:main"
 
 [build-system]
 requires = ["setuptools>=68"]
