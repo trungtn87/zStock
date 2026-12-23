@@ -6,6 +6,7 @@ requires-python = ">=3.10"
 
 [project.optional-dependencies]
 vnstock = ["vnstock"]
+nghien-cuu = ["numpy"]
 dev = ["pytest"]
 
 [project.scripts]

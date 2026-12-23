@@ -2,6 +2,8 @@
 
 Z Stock là ứng dụng cảnh báo chứng khoán chạy trên máy cá nhân. Bạn nhập giao dịch, đặt ngưỡng giá và xem cảnh báo trên web cục bộ. Bộ canh giá ghi nhật ký trên máy và gửi qua Discord nếu đã cấu hình webhook. Ứng dụng không kết nối tài khoản môi giới, đặt lệnh hay chuyển tiền.
 
+Xem [Lọc cổ phiếu trung và dài hạn](docs/loc-co-phieu-dai-han.md) để biết cách chạy mô phỏng và đọc kết quả kiểm định.
+
 ## Cài đặt và chạy trên Windows
 
 Cần Python 3.10 trở lên. Trong PowerShell, mở thư mục dự án rồi chạy các lệnh sau.
@@ -153,3 +155,12 @@ Chạy kèm kiểm thử live (gọi thật SSI iBoard + Vietcap IQ):
 ```powershell
 $env:ZSTOCK_LIVE = "1"; .venv\Scripts\python -m pytest
 ```
+
+## Phiếu đề xuất (bản thử)
+
+`python -m zstock.phieu.chay web` mở trang phiếu tại `http://127.0.0.1:8770/`. Mỗi phiếu gồm lý do nên và không nên mua, tin CafeF, sự kiện sắp tới và các mốc cho thấy đề xuất đã sai. Người dùng chọn mua, bỏ qua hoặc chờ, kèm một dòng lý do.
+
+- `python -m zstock.phieu.chay tao` tạo phiếu từ bản quét mới nhất, thêm `--ma FPT` để tạo cho một mã.
+- `python -m zstock.phieu.chay cham` chấm các phiếu sau 20, 60 và 120 phiên so với VNINDEX, gồm cả mã đã bỏ qua. Tỷ lệ chỉ hiện khi một nhóm có ít nhất 30 kết quả.
+- Cần cài phần `nghien-cuu`, có tệp quét cuối ngày trong thư mục `scanner` của Z Stock và kho báo cáo tài chính do `zstock.dai_han.tai_du_lieu bctc` tải về.
+- Bản thử chỉ đọc tệp quét của Z Stock và lưu sổ riêng trong `data/phieu`. Nó không đặt lệnh và không gửi tin nhắn. Các quy tắc chưa được chứng minh là có lãi.
