@@ -2,6 +2,8 @@
 
 Z Stock là ứng dụng cảnh báo chứng khoán chạy trên máy cá nhân. Bạn nhập giao dịch, đặt ngưỡng giá và xem cảnh báo trên web cục bộ. Bộ canh giá ghi nhật ký trên máy và gửi qua Discord nếu đã cấu hình webhook. Ứng dụng không kết nối tài khoản môi giới, đặt lệnh hay chuyển tiền.
 
+Xem [Lọc cổ phiếu trung và dài hạn](docs/loc-co-phieu-dai-han.md) để biết cách chạy mô phỏng và đọc kết quả kiểm định.
+
 ## Cài đặt và chạy trên Windows
 
 Cần Python 3.10 trở lên. Trong PowerShell, mở thư mục dự án rồi chạy các lệnh sau.
