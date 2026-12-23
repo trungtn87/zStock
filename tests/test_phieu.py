@@ -191,3 +191,8 @@ def test_tao_ngay_khong_lap_ma_con_han(tep, monkeypatch):
     with so.mo(tep) as c:
         ds = {p["ma"]: p for p in so.danh_sach(c)}
     assert ds["AAA"]["nguon"] == "Quét kỹ thuật" and ds["BBB"]["nguon"] == "Công ty" and ds["AAA"]["loi_tin"] and ds["AAA"]["ngoai20"] is None
+
+
+def test_khong_mo_hai_trang_cung_cong(may, tep):
+    with pytest.raises(OSError):
+        web.MayChu(may.server_port, tep)

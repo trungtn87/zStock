@@ -120,6 +120,7 @@ Chỉ hiện tỷ lệ khi một nhóm có ít nhất {so.TOI_THIEU} kết quả
 
 class MayChu(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = False  # trên Windows, bật cờ này cho phép hai trang cùng giữ một cổng
 
     def __init__(self, cong=0, tep=None):
         super().__init__(("127.0.0.1", cong), XuLy)
@@ -205,7 +206,11 @@ class XuLy(BaseHTTPRequestHandler):
 
 
 def chay(cong=8770):
-    may = MayChu(cong)
+    try:
+        may = MayChu(cong)
+    except OSError:
+        print(f"Cổng {cong} đang được dùng, có thể trang phiếu đã mở sẵn.")
+        return
     print(f"Mở http://127.0.0.1:{may.server_port} để xem phiếu. Nhấn Ctrl+C để dừng.", flush=True)
     try:
         may.serve_forever()
